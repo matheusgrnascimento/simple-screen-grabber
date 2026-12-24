@@ -179,6 +179,8 @@ pub struct Session {
     color: usize,
     /// Stroke width in pixels.
     width: f32,
+    /// Mouse wheel movement that does not add up to a notch yet.
+    wheel: i32,
     history: History,
     drawing: Option<Shape>,
     flyout_open: bool,
@@ -246,6 +248,23 @@ impl Session {
 
     fn set_width(&mut self, width: f32) {
         self.width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+    }
+
+    /// Turns the mouse wheel by `delta`: one pixel of stroke width per
+    /// notch. Touchpads and high-resolution wheels send a notch in parts,
+    /// which add up. Returns whether the width changed.
+    fn scroll(&mut self, delta: i32) -> bool {
+        if self.wheel.signum() == -delta.signum() {
+            // The other way: start over.
+            self.wheel = 0;
+        }
+        self.wheel += delta;
+        let notch = WHEEL_DELTA as i32;
+        let notches = self.wheel / notch;
+        self.wheel %= notch;
+        let before = self.width;
+        self.set_width(before + notches as f32);
+        self.width != before
     }
 
     /// Runs a toolbar item; some ask the app to act.
@@ -434,6 +453,7 @@ impl Overlay {
             width: (self.default_width * scale)
                 .round()
                 .clamp(MIN_WIDTH, MAX_WIDTH),
+            wheel: 0,
             history: History::default(),
             drawing: None,
             flyout_open: false,
@@ -925,9 +945,8 @@ impl Overlay {
                 }
             }
             WM_MOUSEWHEEL => {
-                let notches = i32::from((wparam.0 >> 16) as u16 as i16) / WHEEL_DELTA as i32;
-                if let Some(session) = &mut self.session {
-                    session.set_width(session.width + notches as f32);
+                let delta = i32::from((wparam.0 >> 16) as u16 as i16);
+                if self.session.as_mut().is_some_and(|s| s.scroll(delta)) {
                     self.invalidate();
                 }
                 Reply::handled(0)
@@ -1363,6 +1382,7 @@ mod tests {
                 tool: Some(Tool::Arrow),
                 color: 0,
                 width: 3.0 * scale,
+                wheel: 0,
                 history,
                 drawing: None,
                 flyout_open: dark,
@@ -1560,6 +1580,21 @@ mod input_tests {
         assert_eq!(key(&mut overlay, VK_ESCAPE.0).event, Some(Event::Close));
         overlay.close();
         assert!(overlay.session.is_none());
+    }
+
+    #[test]
+    fn the_wheel_adds_up_parts_of_a_notch() {
+        let mut overlay = overlay();
+        let mut wheel = |delta: i16| {
+            let wparam = WPARAM(usize::from(delta as u16) << 16);
+            overlay.message(WM_MOUSEWHEEL, wparam, lparam(10, 10));
+            session(&overlay).width
+        };
+        assert_eq!([wheel(40), wheel(40), wheel(40)], [3.0, 3.0, 4.0]);
+        // Turning back starts over instead of using up the remainder.
+        assert_eq!([wheel(100), wheel(-60), wheel(-60)], [4.0, 4.0, 3.0]);
+        assert_eq!(wheel(-240), 1.0);
+        assert_eq!(wheel(-120), MIN_WIDTH);
     }
 
     #[test]
