@@ -180,9 +180,19 @@ pub fn save(image: &Image, folder: &Path, time: Timestamp) -> Result<PathBuf> {
         let _ = std::fs::remove_file(&temp);
         return Err(err);
     }
+    let published = publish(&temp, |attempt| paths::file_name(time, attempt));
+    if published.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    published
+}
+
+/// Renames a finished file to the first of the names from `name` that is
+/// free in its folder.
+pub fn publish(temp: &Path, name: impl Fn(u32) -> String) -> Result<PathBuf> {
     let temp_wide = win::wide(&temp.to_string_lossy());
     for attempt in 1..=1000 {
-        let target = folder.join(paths::file_name(time, attempt));
+        let target = temp.with_file_name(name(attempt));
         let target_wide = win::wide(&target.to_string_lossy());
         // SAFETY: both paths are null-terminated and outlive the call.
         // Without MOVEFILE_REPLACE_EXISTING the rename fails if the name is
@@ -199,20 +209,16 @@ pub fn save(image: &Image, folder: &Path, time: Timestamp) -> Result<PathBuf> {
             Err(err)
                 if err.code() == HRESULT::from_win32(ERROR_ALREADY_EXISTS.0)
                     || err.code() == HRESULT::from_win32(ERROR_FILE_EXISTS.0) => {}
-            Err(err) => {
-                let _ = std::fs::remove_file(&temp);
-                return Err(err);
-            }
+            Err(err) => return Err(err),
         }
     }
-    let _ = std::fs::remove_file(&temp);
     Err(Error::new(
         HRESULT::from_win32(ERROR_ALREADY_EXISTS.0),
         "every file name for this second is taken",
     ))
 }
 
-fn io_error(err: &std::io::Error) -> Error {
+pub fn io_error(err: &std::io::Error) -> Error {
     match err.raw_os_error() {
         Some(code) => Error::from_hresult(HRESULT::from_win32(code as u32)),
         None => Error::new(HRESULT(-1), err.to_string()),

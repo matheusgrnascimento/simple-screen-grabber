@@ -24,14 +24,23 @@ pub fn screenshots_folder() -> Option<PathBuf> {
 /// The file name of a screenshot: `2026-11-25_14-32-10.png`, then
 /// `2026-11-25_14-32-10_2.png` and so on when the name is taken.
 pub fn file_name(time: Timestamp, attempt: u32) -> String {
-    let base = format!(
+    numbered(&base_name(time), attempt, "png")
+}
+
+/// The name of a file made at `time`, without extension.
+pub fn base_name(time: Timestamp) -> String {
+    format!(
         "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
         time.year, time.month, time.day, time.hour, time.minute, time.second
-    );
+    )
+}
+
+/// `name.extension`, then `name_2.extension` and so on.
+pub fn numbered(name: &str, attempt: u32, extension: &str) -> String {
     if attempt <= 1 {
-        format!("{base}.png")
+        format!("{name}.{extension}")
     } else {
-        format!("{base}_{attempt}.png")
+        format!("{name}_{attempt}.{extension}")
     }
 }
 
