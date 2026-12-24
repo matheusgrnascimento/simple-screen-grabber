@@ -2,8 +2,9 @@
 //! no administrator rights, in one Windows 11 style window; also its
 //! uninstaller (`uninstall.exe --uninstall`).
 //!
-//! Options: `--silent` (no window), `--no-autostart`, and for
-//! `--uninstall`, `--remove-settings`.
+//! Options: `--silent` (no window), `--no-autostart` (without it, a silent
+//! update keeps the current choice), and for `--uninstall`,
+//! `--remove-settings`.
 
 #![windows_subsystem = "windows"]
 
@@ -39,7 +40,7 @@ fn main() {
         let result = match mode {
             Mode::Install => {
                 let options = install::Options {
-                    autostart: !has("--no-autostart"),
+                    autostart: !has("--no-autostart") && install::default_autostart(),
                 };
                 install::install(PAYLOAD, VERSION, options, &mut |_, _| {}).map(|_| ())
             }

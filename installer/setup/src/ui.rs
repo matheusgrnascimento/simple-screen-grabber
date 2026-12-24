@@ -1091,9 +1091,7 @@ fn create(mode: Mode, payload: &'static [u8], version: &'static str) -> Result<(
             Mode::Uninstall => None,
         };
         let first = match mode {
-            // Keep the current choice on update.
-            Mode::Install if installed.is_some() => install::autostart_enabled(),
-            Mode::Install => true,
+            Mode::Install => install::default_autostart(),
             // Keep the settings by default.
             Mode::Uninstall => true,
         };

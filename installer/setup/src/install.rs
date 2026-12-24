@@ -146,9 +146,17 @@ pub fn installed_version() -> Option<String> {
     reg_string(UNINSTALL_KEY, "DisplayVersion")
 }
 
-/// Whether the app starts with Windows now (to keep the choice on update).
-pub fn autostart_enabled() -> bool {
-    reg_string(RUN_KEY, RUN_VALUE).is_some()
+/// Whether an install turns on Start with Windows when nothing says
+/// otherwise: yes the first time, and the current choice on an update, also
+/// from the earlier MSI. Ask before installing: removing the MSI also
+/// removes the value.
+pub fn default_autostart() -> bool {
+    let installed = installed_version().is_some() || old_msi().is_some();
+    keep_autostart(installed, reg_string(RUN_KEY, RUN_VALUE).is_some())
+}
+
+fn keep_autostart(installed: bool, enabled: bool) -> bool {
+    !installed || enabled
 }
 
 fn set_autostart(exe: Option<&Path>) -> Result<()> {
@@ -191,17 +199,21 @@ pub fn close_running_app() {
     }
 }
 
-/// Removes the earlier per-machine MSI install, if present. Windows asks for
-/// administrator approval for it.
-fn remove_old_msi() -> Result<()> {
+/// The product code of the earlier per-machine MSI install, if present.
+fn old_msi() -> Option<String> {
     let mut code = [0u16; 39];
     // SAFETY: the buffer holds a product code (38 characters and a null).
     let found =
         unsafe { MsiEnumRelatedProductsW(MSI_UPGRADE_CODE, None, 0, PWSTR(code.as_mut_ptr())) };
-    if found != 0 {
+    (found == 0).then(|| String::from_utf16_lossy(&code[..38]))
+}
+
+/// Removes the earlier MSI install, if present. Windows asks for
+/// administrator approval for it.
+fn remove_old_msi() -> Result<()> {
+    let Some(product) = old_msi() else {
         return Ok(());
-    }
-    let product = String::from_utf16_lossy(&code[..38]);
+    };
     let parameters = wide(&format!("/x {product} /passive /norestart"));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -407,3 +419,15 @@ pub fn delete_self_later() {
 pub struct PostTarget(pub HWND);
 // SAFETY: PostMessageW accepts a window of another thread.
 unsafe impl Send for PostTarget {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_update_keeps_the_autostart_choice() {
+        assert!(keep_autostart(false, false), "on for a first install");
+        assert!(keep_autostart(true, true));
+        assert!(!keep_autostart(true, false));
+    }
+}
