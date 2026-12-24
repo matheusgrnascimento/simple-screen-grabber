@@ -384,18 +384,36 @@ extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 impl App {
     fn overlay_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         let reply = self.overlay.message(msg, wparam, lparam);
-        match reply.event {
+        self.overlay_event(reply.event);
+        reply.result
+    }
+
+    fn overlay_event(&mut self, event: Option<overlay::Event>) {
+        match event {
             Some(overlay::Event::Close) => self.overlay.close(),
             Some(overlay::Event::Copy) => self.copy(),
             Some(overlay::Event::Save) => self.save(),
             None => {}
         }
-        reply.result
+    }
+
+    /// The shortcut was pressed. Windows sends it here and not to the
+    /// overlay, so while the overlay has the keyboard, a shortcut that is
+    /// also one of its keys (such as Enter or Ctrl+S) is handed to it.
+    fn hotkey_pressed(&mut self) {
+        let hotkey = self.config.hotkey;
+        if self.overlay.has_keyboard() && !hotkey.alt && !hotkey.win {
+            let key = hotkey.key as u16;
+            let reply = self.overlay.key_down(key, hotkey.ctrl, hotkey.shift);
+            self.overlay_event(reply.event);
+        } else {
+            self.capture();
+        }
     }
 
     fn host_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match msg {
-            WM_HOTKEY if wparam.0 == hotkey::CAPTURE_ID as usize => self.capture(),
+            WM_HOTKEY if wparam.0 == hotkey::CAPTURE_ID as usize => self.hotkey_pressed(),
             WM_APP_CAPTURE => self.capture(),
             WM_APP_SETTINGS => self.open_settings(),
             WM_APP_TRAY => match win::low_word(lparam.0 as usize) {

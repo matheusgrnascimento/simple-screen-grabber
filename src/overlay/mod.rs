@@ -596,6 +596,11 @@ impl Overlay {
         Some(image.map(|image| (image, session.capture.time)))
     }
 
+    /// Whether the overlay is open and gets the keys.
+    pub fn has_keyboard(&self) -> bool {
+        self.session.is_some()
+    }
+
     fn hide_dimmer(&self) {
         if let Some(dimmer) = &self.dimmer {
             dimmer.hide();
@@ -875,7 +880,16 @@ impl Overlay {
                 }
                 Reply::handled(0)
             }
-            WM_KEYDOWN => self.key_down(wparam.0 as u16),
+            WM_KEYDOWN => {
+                // SAFETY: reads the keyboard state of this thread.
+                let (ctrl, shift) = unsafe {
+                    (
+                        GetKeyState(i32::from(VK_CONTROL.0)) < 0,
+                        GetKeyState(i32::from(VK_SHIFT.0)) < 0,
+                    )
+                };
+                self.key_down(wparam.0 as u16, ctrl, shift)
+            }
             WM_ACTIVATE if win::low_word(wparam.0) == WA_INACTIVE => Reply {
                 result: None,
                 event: self.session.as_ref().map(|_| Event::Close),
@@ -1065,14 +1079,8 @@ impl Overlay {
         }
     }
 
-    fn key_down(&mut self, key: u16) -> Reply {
-        // SAFETY: reads the keyboard state of this thread.
-        let (ctrl, shift) = unsafe {
-            (
-                GetKeyState(i32::from(VK_CONTROL.0)) < 0,
-                GetKeyState(i32::from(VK_SHIFT.0)) < 0,
-            )
-        };
+    /// Handles a key press, from the keyboard or from the shortcut.
+    pub fn key_down(&mut self, key: u16, ctrl: bool, shift: bool) -> Reply {
         let Some(session) = &mut self.session else {
             return Reply::default();
         };
@@ -1492,6 +1500,17 @@ mod input_tests {
         assert_eq!(key(&mut overlay, VK_ESCAPE.0).event, Some(Event::Close));
         overlay.close();
         assert!(overlay.session.is_none());
+    }
+
+    #[test]
+    fn a_shortcut_that_is_an_overlay_key_still_acts() {
+        let mut overlay = overlay();
+        drag(&mut overlay, (100, 100), (300, 250));
+        let mut press = |key: u16, ctrl| overlay.key_down(key, ctrl, false).event;
+        assert_eq!(press(VK_RETURN.0, false), Some(Event::Copy));
+        assert_eq!(press(u16::from(b'S'), true), Some(Event::Save));
+        assert_eq!(press(u16::from(b'S'), false), None);
+        assert_eq!(press(VK_ESCAPE.0, false), Some(Event::Close));
     }
 
     #[test]
