@@ -65,6 +65,7 @@ use crate::fluent::Theme;
 use crate::geometry::{Point, Rect};
 use crate::gfx::Gfx;
 use crate::log;
+use crate::record::{self, Target};
 use crate::win;
 
 const CLASS: PCWSTR = w!("SimpleScreenGrabber.Overlay");
@@ -100,6 +101,8 @@ pub enum Event {
     Copy,
     /// Save the selection, then close.
     Save,
+    /// Close, then record the selection.
+    Record,
 }
 
 /// The result of handling a window message.
@@ -233,6 +236,8 @@ impl Session {
         match button {
             Button::Undo => self.history.can_undo(),
             Button::Redo => self.history.can_redo(),
+            // A video shows the screen, not what is drawn here.
+            Button::Record => self.history.shapes().is_empty(),
             _ => true,
         }
     }
@@ -278,6 +283,7 @@ impl Session {
             Hit::Button(Button::Redo) => {
                 self.history.redo();
             }
+            Hit::Button(Button::Record) => return Some(Event::Record),
             Hit::Button(Button::Copy) => return Some(Event::Copy),
             Hit::Button(Button::Save) => return Some(Event::Save),
             Hit::Button(Button::Close) => return Some(Event::Close),
@@ -626,6 +632,22 @@ impl Overlay {
             Ok(Image::crop(&session.capture, area))
         };
         Some(image.map(|image| (image, session.capture.time)))
+    }
+
+    /// What to record, in desktop coordinates: the selection, or the whole
+    /// monitor under the mouse when nothing is selected. Taken before the
+    /// overlay closes, with the time for the name of the file.
+    pub fn record_target(&self) -> Option<(Target, Timestamp)> {
+        let session = self.session.as_ref()?;
+        let capture = &session.capture;
+        let selection = session
+            .selection
+            .unwrap_or_else(|| capture.monitor_at(session.mouse).rect);
+        let mut target = record::target(selection, &capture.monitors)?;
+        for r in [&mut target.area, &mut target.monitor.rect] {
+            *r = r.offset(capture.origin.x, capture.origin.y);
+        }
+        Some((target, capture.time))
     }
 
     /// Whether the overlay is open and gets the keys.
@@ -1179,6 +1201,11 @@ impl Overlay {
             k if k == VK_RETURN.0 => return Reply::event(Event::Copy),
             k if ctrl && k == u16::from(b'C') => return Reply::event(Event::Copy),
             k if ctrl && k == u16::from(b'S') => return Reply::event(Event::Save),
+            k if ctrl && k == u16::from(b'R') => {
+                if !busy && session.is_enabled(Button::Record) {
+                    return Reply::event(Event::Record);
+                }
+            }
             k if ctrl && !busy && k == u16::from(b'Z') => {
                 if shift {
                     session.history.redo();
@@ -1578,6 +1605,12 @@ mod input_tests {
         let (image, _) = overlay.export().unwrap().unwrap();
         assert_eq!((image.width, image.height), (281, 211));
 
+        // Without annotations, it can be recorded, with even sides.
+        let record = button_center(&overlay, Button::Record);
+        assert_eq!(click(&mut overlay, record).event, Some(Event::Record));
+        let (target, _) = overlay.record_target().unwrap();
+        assert_eq!(target.area, Rect::new(119, 90, 399, 300));
+
         // The Save button asks the app to save; Esc to close.
         let save = button_center(&overlay, Button::Save);
         assert_eq!(click(&mut overlay, save).event, Some(Event::Save));
@@ -1654,6 +1687,26 @@ mod input_tests {
         assert_eq!(press(u16::from(b'S'), true), Some(Event::Save));
         assert_eq!(press(u16::from(b'S'), false), None);
         assert_eq!(press(VK_ESCAPE.0, false), Some(Event::Close));
+    }
+
+    #[test]
+    fn annotations_cannot_be_recorded() {
+        let mut overlay = overlay();
+        // Without a selection, the whole monitor.
+        let (target, _) = overlay.record_target().unwrap();
+        assert_eq!(target.area, Rect::new(0, 0, 800, 600));
+        drag(&mut overlay, (100, 100), (300, 250));
+        let ctrl_r = |overlay: &mut Overlay| overlay.key_down(u16::from(b'R'), true, false).event;
+        assert_eq!(ctrl_r(&mut overlay), Some(Event::Record));
+        // Ctrl+R is not the key of the rectangle tool.
+        assert_eq!(session(&overlay).tool, None);
+        key(&mut overlay, u16::from(b'R'));
+        drag(&mut overlay, (150, 150), (200, 200));
+        assert_eq!(ctrl_r(&mut overlay), None);
+        let record = button_center(&overlay, Button::Record);
+        assert_eq!(click(&mut overlay, record).event, None);
+        overlay.key_down(u16::from(b'Z'), true, false);
+        assert_eq!(ctrl_r(&mut overlay), Some(Event::Record));
     }
 
     #[test]

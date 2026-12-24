@@ -4,11 +4,11 @@ Guidelines for AI agents and contributors working in this repository.
 
 ## Project overview
 
-Simple Screen Grabber is a Windows desktop app for screenshots: press a shortcut, select an area, annotate it, then save it as PNG or copy it. It stays in the tray and never uploads anything.
+Simple Screen Grabber is a Windows desktop app for screenshots and screen recordings: press a shortcut, select an area, annotate it, then save it as PNG or copy it, or record it as MP4. It stays in the tray and never uploads anything.
 
 - Language: Rust (edition 2021), stable MSVC toolchain.
-- Platform APIs: the `windows` crate only (plus `windows-numerics`, its vector and matrix types): Win32, Direct2D, DirectWrite, WIC and DXGI. No UI framework, no async runtime, no image crate.
-- Graphics: Direct2D on WARP, the Direct3D software rasterizer (a hardware device costs 240 ms and 52 MB that the driver keeps; see `src/gfx.rs`).
+- Platform APIs: the `windows` crate only (plus `windows-numerics`, its vector and matrix types): Win32, Direct2D, DirectWrite, WIC, DXGI, and for recordings Direct3D 11, Windows.Graphics.Capture, Media Foundation and WASAPI. No UI framework, no async runtime, no image crate.
+- Graphics: Direct2D on WARP, the Direct3D software rasterizer (a hardware device costs 240 ms and 52 MB that the driver keeps; see `src/gfx.rs`). Only the recording process uses the graphics card.
 - UI: one borderless overlay window drawn with Direct2D in the Windows 11 (Fluent) style, a tray icon and native menus.
 - Priorities, in order: low resource use, low latency, efficiency, image quality.
 
@@ -16,7 +16,7 @@ Simple Screen Grabber is a Windows desktop app for screenshots: press a shortcut
 
 [PLAN.md](PLAN.md) holds the design, the performance targets, the milestones and the implementation notes.
 
-- `src/main.rs`: entry point and command line (`--autostart`, `--bench`, `--enable-autostart`, `--disable-autostart`).
+- `src/main.rs`: entry point and command line (`--autostart`, `--bench`, `--settings`, `--enable-autostart`, `--disable-autostart`, and `--record`, which the app uses to start the recording process).
 - `src/app.rs`: single instance, the hidden host window, tray menu commands, settings reload, the save thread, clipboard messages and the message loop.
 - `src/hotkey.rs`: parsing and registering the global shortcut.
 - `src/tray.rs`: tray icon, menu and notifications.
@@ -26,6 +26,7 @@ Simple Screen Grabber is a Windows desktop app for screenshots: press a shortcut
 - `src/overlay/`: the overlay window, session and input (`mod.rs`), selection geometry (`selection.rs`), toolbar layout and hit testing (`toolbar.rs`), label placement (`layout.rs`), drawing, Acrylic and shadows (`render.rs`), and the instant dimming window (`dimmer.rs`).
 - `src/annotate/`: tools, shapes and undo history (`mod.rs`), drawn with Direct2D by `draw.rs` for both the overlay and the export.
 - `src/export/`: the output image, cropping, drawing with annotations and saving (`mod.rs`), PNG with WIC (`png.rs`), the clipboard with delayed rendering (`clipboard.rs`).
+- `src/record/`: screen recording. In the app: the job for the process and what to record (`mod.rs`), the running recording (`session.rs`), its state (`control.rs`), the line around the area (`border.rs`) and the bar while it is paused (`bar.rs`). In the recording process: its loop (`recorder.rs`), the screen (`screen.rs`), the sound (`sound.rs`), the video file (`encoder.rs`), and the clock of the video, the choice of frames and the place of the sound (`timeline.rs`).
 - `src/settings.rs`: the settings window.
 - `src/ui.rs`: Direct2D drawing for the small windows: colors, fonts and controls.
 - `src/fluent/`: palette and theme with the Windows settings (`mod.rs`), registry reads, dark menus (`menus.rs`).
@@ -63,7 +64,7 @@ To check the look, the ignored `render_previews` test draws the overlay over a s
 - No `unwrap()` / `expect()` in non-test code unless the invariant is documented in a comment.
 - Keep `unsafe` in the thin modules that call Win32 and COM. Every `unsafe` block gets a `// SAFETY:` comment.
 - Wrap handles and COM objects in types that release them on `Drop` (GDI objects, DCs, windows, icons, global memory). No manual cleanup paths.
-- Never block the UI thread. PNG encoding and file writing run on the worker thread.
+- Never block the UI thread. PNG encoding and file writing run on the worker thread, and recording in its own process.
 - Do not add dependencies. The `windows` crate covers the platform; a new crate needs a clear need that it cannot meet, and default features disabled.
 - Use a small internal logging helper (`OutputDebugStringW`), not a logging crate and not `println!`.
 - Add tests for new logic. Keep pure logic (selection geometry, file naming, config parsing, hit testing) free of Win32 calls so it is testable.
@@ -102,12 +103,13 @@ Make atomic commits: each commit contains one logical change, builds, and passes
 
 - Never resample captured pixels. Work in physical pixels from capture to file; outside the annotations the output must equal the screen bit for bit.
 - Export with the same drawing code the overlay uses, so the file matches what was shown.
-- Never overwrite an existing file. Write to a temporary file in the target folder and rename it, so a partial file never appears.
+- Never overwrite an existing file. Write to a temporary file in the target folder and rename it, so a partial file never appears. A recording is written as `.partial.mp4`, which can be played: if everything stops, it is not lost.
 
 ## Security and privacy
 
 Screenshots can contain anything on screen: passwords, documents, messages.
 
 - The app makes no network connections.
+- Never record the microphone, and show it clearly while the screen is recorded.
 - Never write a capture anywhere the user did not ask for: no cache, no temporary copies left behind, no captures in logs or crash output.
 - Release clipboard data the app holds as soon as another app takes the clipboard.

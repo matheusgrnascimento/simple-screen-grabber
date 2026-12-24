@@ -11,15 +11,20 @@ pub enum Button {
     Color,
     Undo,
     Redo,
+    Record,
     Copy,
     Save,
     Close,
 }
 
 impl Button {
-    /// The tooltip: the action and its shortcut.
-    pub fn tooltip(self) -> String {
+    /// The tooltip: the action and its shortcut, and what else to know.
+    pub fn tooltip(self, enabled: bool) -> String {
         match self {
+            Button::Record if enabled => {
+                "Record video (Ctrl+R)\nTo pause or stop, press the capture shortcut".into()
+            }
+            Button::Record => "Record video (Ctrl+R)\nUndo the annotations first".into(),
             Button::Tool(tool) => format!("{} ({})", tool.name(), char::from(tool.key())),
             Button::Color => "Color (1\u{2013}8)".into(),
             Button::Undo => "Undo (Ctrl+Z)".into(),
@@ -45,7 +50,9 @@ const TOOLS: [Option<Button>; 9] = [
 ];
 
 /// The actions bar, left to right.
-const ACTIONS: [Option<Button>; 4] = [
+const ACTIONS: [Option<Button>; 6] = [
+    Some(Button::Record),
+    None,
     Some(Button::Copy),
     Some(Button::Save),
     None,
@@ -95,7 +102,7 @@ pub struct Flyout {
 pub struct Toolbars {
     pub scale: f32,
     pub tools: Bar<9>,
-    pub actions: Bar<4>,
+    pub actions: Bar<6>,
     pub flyout: Option<Flyout>,
 }
 

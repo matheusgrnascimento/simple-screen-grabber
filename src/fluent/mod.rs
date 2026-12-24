@@ -49,6 +49,9 @@ const THEME_VARIABLE: &str = "SIMPLE_SCREEN_GRABBER_THEME";
 const DEFAULT_ACCENT_LIGHT: Color = Color::rgb(0x00, 0x5F, 0xB8); // SystemAccentColorDark1
 const DEFAULT_ACCENT_DARK: Color = Color::rgb(0x60, 0xCD, 0xFF); // SystemAccentColorLight2
 
+/// The red of a recording, on the screen and in the notification area.
+const RECORDING: Color = Color::rgb(0xE8, 0x11, 0x23);
+
 /// The colors of one theme, from the Windows 11 light and dark color sets.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -73,6 +76,8 @@ pub struct Palette {
     pub subtle_pressed: Color,
     /// Separators inside toolbars.
     pub divider: Color,
+    /// A recording in progress.
+    pub recording: Color,
     /// Ring around color swatches, so white and black stay visible.
     pub swatch_ring: Color,
     /// The Acrylic tint over the blurred backdrop (its alpha is the
@@ -126,6 +131,7 @@ impl Palette {
                 subtle_hover: Color::rgba(0xFF, 0xFF, 0xFF, 0x0F),
                 subtle_pressed: Color::rgba(0xFF, 0xFF, 0xFF, 0x0A),
                 divider: Color::rgb(0x3D, 0x3D, 0x3D),
+                recording: RECORDING,
                 swatch_ring: Color::rgba(0xFF, 0xFF, 0xFF, 0x4D),
                 acrylic_tint: Color::rgba(0x2C, 0x2C, 0x2C, 0xD9),
                 shadow: Color::rgba(0x00, 0x00, 0x00, 0x66),
@@ -148,6 +154,7 @@ impl Palette {
                 subtle_hover: Color::rgba(0x00, 0x00, 0x00, 0x0A),
                 subtle_pressed: Color::rgba(0x00, 0x00, 0x00, 0x06),
                 divider: Color::rgb(0xE5, 0xE5, 0xE5),
+                recording: RECORDING,
                 swatch_ring: Color::rgba(0x00, 0x00, 0x00, 0x40),
                 acrylic_tint: Color::rgba(0xFC, 0xFC, 0xFC, 0xCC),
                 shadow: Color::rgba(0x00, 0x00, 0x00, 0x30),
@@ -181,6 +188,7 @@ impl Palette {
             subtle_hover: highlight,
             subtle_pressed: highlight,
             divider: text,
+            recording: highlight,
             swatch_ring: text,
             acrylic_tint: window,
             shadow: Color::rgba(0, 0, 0, 0),

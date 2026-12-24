@@ -45,6 +45,7 @@ use crate::hotkey::{self, Hotkey};
 use crate::log;
 use crate::overlay::{self, Overlay};
 use crate::paths;
+use crate::record::{self, Choice, Ending, Outcome, Phase, Recording};
 use crate::settings::{self, Action, Settings, Values};
 use crate::startup;
 use crate::tray::{self, MenuItem, Tray};
@@ -58,6 +59,7 @@ const WM_APP_CAPTURE: u32 = WM_APP + 2;
 const WM_APP_SAVED: u32 = WM_APP + 3;
 /// Sent by a launch with `--settings`: open the settings window.
 const WM_APP_SETTINGS: u32 = WM_APP + 4;
+// WM_APP + 5 is `record::STARTED`.
 
 const HOST_CLASS: PCWSTR = w!("SimpleScreenGrabber.Host");
 const INSTANCE_MUTEX: PCWSTR = w!("Local\\SimpleScreenGrabber.Instance");
@@ -74,12 +76,15 @@ const CMD_CAPTURE: u32 = 1;
 const CMD_OPEN_FOLDER: u32 = 2;
 const CMD_SETTINGS: u32 = 3;
 const CMD_AUTOSTART: u32 = 4;
+const CMD_SAVE_RECORDING: u32 = 5;
 const CMD_EXIT: u32 = 99;
 
 /// Reloads the settings shortly after their folder changes, once the
 /// editor has finished saving.
 const CONFIG_TIMER: usize = 1;
 const CONFIG_DELAY_MS: u32 = 250;
+/// Runs while a recording is being finished, in case its process hangs.
+const FINISH_TIMER: usize = 2;
 
 /// Command line options.
 #[derive(Default)]
@@ -123,6 +128,8 @@ struct App {
     notification: NotificationAction,
     /// The settings window, while open.
     settings: Option<Settings>,
+    /// The video being recorded.
+    recording: Option<Recording>,
     /// Screenshots being written; the app waits for them before it exits.
     saves: Vec<std::thread::JoinHandle<()>>,
 }
@@ -130,7 +137,7 @@ struct App {
 /// What a click on a notification does.
 enum NotificationAction {
     None,
-    /// Show a saved screenshot in File Explorer.
+    /// Show a saved screenshot or video in File Explorer.
     ShowFile(PathBuf),
 }
 
@@ -209,6 +216,7 @@ pub fn run(options: Options) -> Result<()> {
         taskbar_created,
         notification: NotificationAction::None,
         settings: None,
+        recording: None,
         saves: Vec::new(),
     };
     app.register_hotkey();
@@ -228,10 +236,11 @@ pub fn run(options: Options) -> Result<()> {
     let result = message_loop();
 
     // Leave a copied image on the clipboard after exit, and let the
-    // screenshots being saved finish.
+    // screenshots and the video being saved finish.
     with_app(|app| {
         app.clipboard.render_all(app.host);
         app.finish_saves();
+        app.finish_recording();
     });
     // Drop the app (tray icon, shortcut) before its window.
     APP.with(|cell| cell.borrow_mut().take());
@@ -298,23 +307,32 @@ fn create_host_window() -> Result<HWND> {
     }
 }
 
-/// The message loop. It sleeps in the kernel until a message arrives or
-/// the settings folder changes: no polling, no timers.
+/// The message loop. It sleeps in the kernel until a message arrives, the
+/// settings folder changes or a recording ends: no polling, no timers.
 fn message_loop() -> Result<()> {
     let mut msg = MSG::default();
     loop {
         let watch = with_app(|app| app.watch.as_ref().map(|w| w.0)).flatten();
-        let handles: &[HANDLE] = match &watch {
-            Some(handle) => std::slice::from_ref(handle),
-            None => &[],
-        };
-        // SAFETY: waits on a handle owned by the app, which outlives the
-        // wait (it is only replaced from this thread).
+        let recorder = with_app(|app| app.recording.as_ref().map(Recording::handle)).flatten();
+        let mut handles = [HANDLE::default(); 2];
+        let mut count = 0;
+        for handle in [watch, recorder].into_iter().flatten() {
+            handles[count] = handle;
+            count += 1;
+        }
+        let handles = &handles[..count];
+        // SAFETY: waits on handles owned by the app, which outlive the wait
+        // (they are only replaced from this thread).
         let wait = unsafe {
             MsgWaitForMultipleObjectsEx(Some(handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
         };
-        if watch.is_some() && wait == WAIT_OBJECT_0 {
-            with_app(|app| app.config_folder_changed());
+        let index = wait.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+        if let Some(&signaled) = handles.get(index) {
+            if Some(signaled) == watch {
+                with_app(|app| app.config_folder_changed());
+            } else {
+                with_app(|app| app.recording_ended());
+            }
             continue;
         }
         // SAFETY: standard message pump on the UI thread.
@@ -373,6 +391,14 @@ extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
     }
 }
 
+extern "system" fn bar_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match with_app(|app| app.bar_message(hwnd, msg, wparam, lparam)) {
+        Some(Some(result)) => result,
+        // SAFETY: default handling for this thread's window.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
 extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match with_app(|app| app.overlay_message(msg, wparam, lparam)) {
         Some(Some(result)) => result,
@@ -393,6 +419,7 @@ impl App {
             Some(overlay::Event::Close) => self.overlay.close(),
             Some(overlay::Event::Copy) => self.copy(),
             Some(overlay::Event::Save) => self.save(),
+            Some(overlay::Event::Record) => self.record(),
             None => {}
         }
     }
@@ -427,6 +454,12 @@ impl App {
                 let result = unsafe { Box::from_raw(lparam.0 as *mut Result<PathBuf>) };
                 self.saved(*result);
             }
+            record::STARTED => {
+                if let Some(recording) = &mut self.recording {
+                    recording.started(HWND(lparam.0 as *mut _), &self.theme);
+                    self.refresh_tray();
+                }
+            }
             WM_RENDERFORMAT => self.clipboard.render(wparam.0 as u32),
             WM_RENDERALLFORMATS => self.clipboard.render_all(self.host),
             WM_DESTROYCLIPBOARD => self.clipboard.release(),
@@ -437,6 +470,7 @@ impl App {
             WM_ENDSESSION if wparam.0 != 0 => {
                 self.clipboard.render_all(self.host);
                 self.finish_saves();
+                self.finish_recording();
                 if lparam.0 as u32 & ENDSESSION_CLOSEAPP != 0 {
                     // SAFETY: as above.
                     unsafe { PostQuitMessage(0) };
@@ -449,6 +483,13 @@ impl App {
                     let _ = KillTimer(Some(self.host), CONFIG_TIMER);
                 }
                 self.reload_config();
+            }
+            WM_TIMER if wparam.0 == FINISH_TIMER => {
+                log!("the recording did not end in time");
+                if let Some(recording) = &mut self.recording {
+                    recording.give_up();
+                }
+                self.stop_finish_timer();
             }
             // Theme, accent, high contrast, transparency or animation changes.
             WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
@@ -467,14 +508,30 @@ impl App {
     }
 
     fn menu_items(&self) -> Vec<MenuItem> {
-        vec![
-            MenuItem::Command {
-                id: CMD_CAPTURE,
-                label: format!("Capture\t{}", self.config.hotkey),
+        let phase = self.recording.as_ref().map(Recording::phase);
+        let shortcut = match phase {
+            None => "Capture",
+            Some(Phase::Paused) => "Continue recording",
+            Some(_) => "Pause recording",
+        };
+        let ending = matches!(phase, Some(Phase::Ending(_)));
+        let mut items = vec![MenuItem::Command {
+            id: CMD_CAPTURE,
+            label: format!("{shortcut}\t{}", self.config.hotkey),
+            checked: false,
+            enabled: !ending,
+            default: true,
+        }];
+        if phase.is_some() {
+            items.push(MenuItem::Command {
+                id: CMD_SAVE_RECORDING,
+                label: "Stop and save recording".into(),
                 checked: false,
-                enabled: true,
-                default: true,
-            },
+                enabled: !ending,
+                default: false,
+            });
+        }
+        items.extend([
             MenuItem::Command {
                 id: CMD_OPEN_FOLDER,
                 label: "Open screenshots folder".into(),
@@ -509,12 +566,14 @@ impl App {
                 enabled: true,
                 default: false,
             },
-        ]
+        ]);
+        items
     }
 
     fn command(&mut self, id: u32) {
         match id {
             CMD_CAPTURE => self.capture(),
+            CMD_SAVE_RECORDING => self.stop_recording(Ending::Save),
             CMD_OPEN_FOLDER => match self.save_folder() {
                 Some(folder) => {
                     let _ = std::fs::create_dir_all(&folder);
@@ -552,7 +611,14 @@ impl App {
         }
     }
 
+    /// The shortcut, a click on the icon or a second launch: opens the
+    /// overlay, or pauses a recording and goes on with it.
     fn capture(&mut self) {
+        if let Some(recording) = &mut self.recording {
+            recording.toggle(Some(bar_proc), &self.theme);
+            self.refresh_tray();
+            return;
+        }
         if let Err(err) = self.overlay.open() {
             log!("capture failed: {err}");
             self.tray
@@ -569,7 +635,127 @@ impl App {
             if let Some(settings) = &mut self.settings {
                 settings.set_theme(&theme);
             }
+            if let Some(recording) = &mut self.recording {
+                recording.set_theme(&theme);
+                self.refresh_tray();
+            }
         }
+    }
+
+    /// The tray icon and its tooltip: the app, or the recording.
+    fn refresh_tray(&mut self) {
+        let hotkey = self.config.hotkey;
+        let Some(recording) = &self.recording else {
+            self.tray.set_symbol(None);
+            self.tray.set_tooltip(&tooltip(hotkey));
+            return;
+        };
+        self.tray.set_symbol(Some(recording.color(&self.theme)));
+        self.tray.set_tooltip(&match recording.phase() {
+            Phase::Starting | Phase::Recording => {
+                format!("Recording the screen\n{hotkey} to pause or stop")
+            }
+            Phase::Paused => format!("Recording paused\n{hotkey} to continue"),
+            Phase::Ending(_) => "Ending the recording\u{2026}".into(),
+        });
+    }
+
+    /// Closes the overlay and records the selection.
+    fn record(&mut self) {
+        let target = self.overlay.record_target();
+        self.overlay.close();
+        let Some((target, time)) = target else {
+            return;
+        };
+        let Some(folder) = self.save_folder() else {
+            self.tray.notify(
+                "Couldn't record the screen",
+                "The Screenshots folder was not found.",
+            );
+            return;
+        };
+        match Recording::start(self.host, target, &folder, time, &self.theme) {
+            Ok(recording) => self.recording = Some(recording),
+            Err(err) => {
+                log!("recording not started: {err}");
+                self.tray
+                    .notify("Couldn't record the screen", &err.message());
+            }
+        }
+        self.refresh_tray();
+    }
+
+    fn stop_recording(&mut self, ending: Ending) {
+        if let Some(recording) = &mut self.recording {
+            recording.stop(ending);
+            // SAFETY: starts a one-shot timer for this thread's window.
+            unsafe { SetTimer(Some(self.host), FINISH_TIMER, record::FINISH_MS, None) };
+            self.refresh_tray();
+        }
+    }
+
+    fn stop_finish_timer(&self) {
+        // SAFETY: stops this thread's window timer, if it runs.
+        unsafe {
+            let _ = KillTimer(Some(self.host), FINISH_TIMER);
+        }
+    }
+
+    fn bar_message(
+        &mut self,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<LRESULT> {
+        let (result, choice) = self
+            .recording
+            .as_mut()?
+            .bar_message(hwnd, msg, wparam, lparam);
+        match choice {
+            Some(Choice::Continue) => self.capture(),
+            Some(Choice::Save) => self.stop_recording(Ending::Save),
+            Some(Choice::Discard) => self.stop_recording(Ending::Discard),
+            None => {}
+        }
+        result
+    }
+
+    /// The process of the recording has ended.
+    fn recording_ended(&mut self) {
+        if let Some(recording) = self.recording.take() {
+            self.stop_finish_timer();
+            self.recorded(recording.ended());
+        }
+    }
+
+    /// Saves the recording before the app exits.
+    fn finish_recording(&mut self) {
+        if let Some(recording) = self.recording.take() {
+            self.recorded(recording.finish());
+        }
+    }
+
+    fn recorded(&mut self, outcome: Outcome) {
+        self.refresh_tray();
+        match outcome {
+            Outcome::Saved { path, early } => {
+                let title = if early {
+                    "Recording ended early"
+                } else {
+                    "Recording saved"
+                };
+                self.tray.notify(title, &file_name(&path));
+                self.notification = NotificationAction::ShowFile(path);
+            }
+            Outcome::Failed(message) => {
+                log!("recording failed: {message}");
+                self.tray.notify("Couldn't record the screen", &message);
+                self.notification = NotificationAction::None;
+            }
+            Outcome::Nothing => {}
+        }
+        win::trim_working_set();
     }
 
     /// The folder for saved screenshots.
@@ -749,7 +935,7 @@ impl App {
             .set_defaults(self.config.color, self.config.stroke_width);
         self.overlay.set_include_cursor(self.config.include_cursor);
         if hotkey_changed {
-            self.tray.set_tooltip(&tooltip(self.config.hotkey));
+            self.refresh_tray();
             self.register_hotkey();
         }
         self.report_problems(problems);
@@ -827,11 +1013,7 @@ impl App {
     fn saved(&mut self, result: Result<PathBuf>) {
         match result {
             Ok(path) => {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                self.tray.notify("Screenshot saved", &name);
+                self.tray.notify("Screenshot saved", &file_name(&path));
                 self.notification = NotificationAction::ShowFile(path);
             }
             Err(err) => {
@@ -849,6 +1031,12 @@ impl App {
             NotificationAction::None => {}
         }
     }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Encodes and writes the PNG on its own thread, then posts the result to

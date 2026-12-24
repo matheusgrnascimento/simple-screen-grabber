@@ -16,6 +16,7 @@ mod hotkey;
 mod log;
 mod overlay;
 mod paths;
+mod record;
 mod settings;
 mod startup;
 mod tray;
@@ -26,6 +27,10 @@ use windows::core::w;
 use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
 fn main() {
+    if let Some(job) = record::Job::from_args(std::env::args_os().skip(1)) {
+        // The app reads the exit code, and shows the error.
+        std::process::exit(record::run(&job).map_or_else(|err| err.code().0, |()| 0));
+    }
     let mut options = app::Options::default();
     let mut bench = false;
     let mut set_autostart = None;

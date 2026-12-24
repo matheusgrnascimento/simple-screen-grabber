@@ -133,7 +133,7 @@ pub struct Painter {
     label: Option<((i32, i32, f32), IDWriteTextLayout, DWRITE_TEXT_METRICS)>,
     icon_format: Option<(f32, IDWriteTextFormat)>,
     /// The tooltip's layout for (button, scale).
-    tooltip: Option<((Button, f32), IDWriteTextLayout, DWRITE_TEXT_METRICS)>,
+    tooltip: Option<((Button, bool, f32), IDWriteTextLayout, DWRITE_TEXT_METRICS)>,
     /// A tiled noise texture for Acrylic.
     noise: ID2D1BitmapBrush1,
     backdrop: Option<Backdrop>,
@@ -876,6 +876,19 @@ impl Painter {
                 );
                 None
             }
+            Button::Record => {
+                let dot = if session.is_enabled(button) {
+                    palette.recording
+                } else {
+                    color
+                };
+                // SAFETY: as above.
+                unsafe {
+                    ctx.DrawEllipse(&disc(cx, cy, 6.5 * s), self.brush(color), stroke, None);
+                    ctx.FillEllipse(&disc(cx, cy, 4.0 * s), self.brush(dot));
+                }
+                None
+            }
             Button::Tool(Tool::Pen) => Some(glyph::PEN),
             Button::Undo => Some(glyph::UNDO),
             Button::Redo => Some(glyph::REDO),
@@ -912,13 +925,14 @@ impl Painter {
         s: f32,
         palette: &Palette,
     ) -> Result<()> {
-        let key = (button, s);
+        let enabled = session.is_enabled(button);
+        let key = (button, enabled, s);
         let (layout, m) = match &self.tooltip {
             Some((k, layout, m)) if *k == key => (layout.clone(), *m),
             _ => {
                 let format =
                     self.text_format(text_family(self.variable_font), metrics::LABEL_FONT * s)?;
-                let text: Vec<u16> = button.tooltip().encode_utf16().collect();
+                let text: Vec<u16> = button.tooltip(enabled).encode_utf16().collect();
                 // SAFETY: lays out a local string with a valid format.
                 let (layout, m) = unsafe {
                     let layout =

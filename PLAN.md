@@ -30,6 +30,10 @@ And everything follows the **Windows 11 (Fluent) design**.
 - Settings in a `config.toml` file (no settings window).
 - MSI installer and portable `.exe`.
 
+### Added after v1
+
+- Screen recording to video, with the sound of the computer (see [Recording](#recording)).
+
 ### Later
 
 | Version | Feature |
@@ -54,6 +58,9 @@ And everything follows the **Windows 11 (Fluent) design**.
 | Overlay | Drag inside the selection / on a handle | Move / resize (when no drawing tool is active) |
 | Overlay | Ctrl+S | Save to the default folder and close |
 | Overlay | Ctrl+C | Copy and close |
+| Overlay | Ctrl+R | Close and record the selection |
+| Recording | Ctrl+Alt+S | Pause and show the bar; again: continue |
+| Recording paused | Space / Enter / Delete twice | Continue / save / discard |
 | Overlay | Enter / double-click inside the selection | Copy and close (double-click only when no drawing tool is active) |
 | Overlay | Esc | Cancel and close |
 | Overlay | Ctrl+Z / Ctrl+Y | Undo / redo |
@@ -144,6 +151,7 @@ The global shortcut is configurable. If it cannot be registered (another app own
 | `overlay/` | Overlay window, rendering, selection, toolbars |
 | `annotate/` | Shapes, tools, undo/redo history |
 | `export/` | PNG encoding (WIC), clipboard |
+| `record/` | Screen recording, in its own process |
 | `fluent/` | Theme, accent color, palette, Acrylic, icons, fonts |
 | `config.rs` | Settings file and portable mode |
 | `paths.rs` | Known folders, file naming |
@@ -259,7 +267,29 @@ What changed from the plan during implementation, and why.
 | Overlay closes after Ctrl+S immediately | Yes: encoding (about 40 ms for 2136x936) runs on a worker thread |
 | CPU while idle 0% | 0 |
 | RAM while idle (working set) ≤ 5 MB | 0.2 MB (trimmed); 15.6 MB untrimmed, mostly shared system DLLs. Private memory: 3.3 MB, 27.7 MB after the first capture |
-| Executable < 1 MB | About 470 KB |
+| Executable < 1 MB | About 645 KB (515 KB before the screen recording) |
+
+### Recording
+
+The rules: no new dependency, nothing kept in the app when no recording runs, the pixels of the screen without scaling, and as few things to learn as possible (one button; the shortcut that opens the app also pauses).
+
+- **Another process.** A hardware Direct3D device stays in the process once created (52 MB, see below), and the encoder adds to it. So the same executable runs a second time with `--record`, and everything is gone when it exits. A crash of a graphics driver does not take the app with it either. The app sends messages to pause, go on and stop, and waits for the process in its message loop; if the app is gone, the process saves the video by itself.
+- **Capture.** Windows.Graphics.Capture: the frames are textures on the graphics card, with the mouse pointer, and there is none while the screen is still. Frames that change nothing in the area are skipped (Windows 11 24H2 tells what changed). The red line and the bar are excluded from capture.
+- **Even motion.** Aiming for exactly 60 frames per second on a 159 Hz monitor gave frames of 12, 12 and 25 ms. One of every three frames of the monitor gives 53 per second, all of 19 ms.
+- **Encoding.** The H.264 encoder of the graphics card at constant quality. Against the best that 4:2:0 color allows (25.05 dB on a test image of text), quality 70 gave 24.67 dB, 85 gave 25.00 and 95 no more, so it is 85. HEVC made larger files at the same setting without a gain, so it is only used above 4096 pixels, where H.264 encoders end. Graphics cards refuse very small frames, some only after the first one: those go to the encoder of Windows.
+- **Fragmented MP4.** Written in pieces of a fraction of a second, so it can be played when the process was killed; a plain MP4 could not be opened. A fragment only knows how long each frame shows, so every frame is written once the next one is known. It closes when a frame arrives and takes at most 0.32 s of sound, so a still screen repeats its frame every 0.25 s: with one frame per second, the sound fell behind and a killed recording lost 9 of 24 s of it. Now it loses about 0.6 s, however long it is.
+- **Media Foundation on demand.** The N editions of Windows come without it. Its libraries are linked with `/DELAYLOAD`, so the app starts there and only a recording says what is missing.
+- **Sound.** WASAPI loopback of the default output device, which is followed when it changes. It gives nothing while nothing plays, so the gaps are filled with silence, and sound more than 40 ms away from its time is put back in place.
+
+Measured with an RTX 3060 Ti and a Ryzen 5 5600G at 159 Hz, moving content:
+
+| | Processor (of one core) | Private memory | Video |
+|---|---|---|---|
+| 1920x1080 | 6% | 119 MB | 53 fps, 8 Mbit/s |
+| 3440x1440 | 7% | 151 MB | 53 fps, 13 Mbit/s |
+| 1920x1080 without the graphics card encoder | 59% | 235 MB | 32 fps, 9 Mbit/s |
+
+Not tested: HDR, graphics cards other than NVIDIA, laptops with two graphics cards, and Windows 10.
 
 ### Decisions that changed
 

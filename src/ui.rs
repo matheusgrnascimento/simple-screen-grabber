@@ -1,5 +1,6 @@
-//! Direct2D drawing for the small windows of the app: their colors, fonts
-//! and controls. Sizes are in DIPs.
+//! Direct2D drawing for the small windows of the app (the settings and the
+//! bar of a paused recording): their colors, fonts and controls. Sizes are
+//! in DIPs.
 
 use windows::core::{w, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -16,8 +17,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -174,6 +176,8 @@ pub struct Formats {
     pub body: IDWriteTextFormat,
     pub caption: IDWriteTextFormat,
     pub centered: IDWriteTextFormat,
+    /// A key next to the text of a button.
+    pub hint: IDWriteTextFormat,
     pub glyph: IDWriteTextFormat,
 }
 
@@ -225,11 +229,15 @@ impl Formats {
                 body: make(text, DWRITE_FONT_WEIGHT_NORMAL, 14.0)?,
                 caption: make(text, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
                 centered: make(text, DWRITE_FONT_WEIGHT_NORMAL, 14.0)?,
+                hint: make(text, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
                 glyph: make(icons, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
             };
             for f in [&formats.centered, &formats.glyph] {
                 f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             }
+            formats
+                .hint
+                .SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
             Ok(formats)
         }
     }
