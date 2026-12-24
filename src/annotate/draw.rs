@@ -3,10 +3,11 @@
 
 use windows::core::Result;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_RECT_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext, ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    ID2D1DeviceContext, ID2D1Factory, ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
     D2D1_DASH_STYLE_SOLID, D2D1_ELLIPSE, D2D1_LINE_JOIN_MITER, D2D1_LINE_JOIN_ROUND,
     D2D1_STROKE_STYLE_PROPERTIES,
@@ -30,6 +31,7 @@ fn vector(p: PointF) -> Vector2 {
 
 /// Direct2D resources for drawing shapes, created once.
 pub struct ShapePainter {
+    factory: ID2D1Factory,
     brush: ID2D1SolidColorBrush,
     /// Round caps and joins: lines, arrows and freehand strokes.
     round: ID2D1StrokeStyle,
@@ -76,6 +78,7 @@ impl ShapePainter {
             sink.Close()?;
             let brush = ctx.CreateSolidColorBrush(&gfx::color(super::COLORS[0].0), None)?;
             Ok(ShapePainter {
+                factory,
                 brush,
                 round,
                 miter,
@@ -122,7 +125,9 @@ impl ShapePainter {
         unsafe { ctx.DrawLine(vector(a), vector(b), &self.brush, width, &self.round) };
     }
 
-    /// A freehand stroke: segments with round caps, which join smoothly.
+    /// A freehand stroke, drawn as one geometry with round joins. A line
+    /// per segment looks the same but takes three times as long, and a long
+    /// stroke has thousands of them in every frame.
     fn stroke(&self, ctx: &ID2D1DeviceContext, points: &[PointF], width: f32) {
         match points {
             [] => {}
@@ -135,11 +140,29 @@ impl ShapePainter {
                 // SAFETY: a drawing call with this painter's resources.
                 unsafe { ctx.FillEllipse(&ellipse, &self.brush) };
             }
-            _ => {
-                for pair in points.windows(2) {
-                    self.line(ctx, pair[0], pair[1], width);
-                }
+            _ => match self.path(points) {
+                // SAFETY: a drawing call with this painter's resources.
+                Ok(path) => unsafe {
+                    ctx.DrawGeometry(&path, &self.brush, width, &self.round);
+                },
+                Err(err) => crate::log!("stroke not drawn: {err}"),
+            },
+        }
+    }
+
+    /// The open path through `points`.
+    fn path(&self, points: &[PointF]) -> Result<ID2D1PathGeometry> {
+        // SAFETY: creates a geometry; its sink is closed before use.
+        unsafe {
+            let path = self.factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(vector(points[0]), D2D1_FIGURE_BEGIN_HOLLOW);
+            for p in &points[1..] {
+                sink.AddLine(vector(*p));
             }
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            Ok(path)
         }
     }
 

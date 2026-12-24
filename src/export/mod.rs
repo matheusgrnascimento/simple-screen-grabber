@@ -308,6 +308,37 @@ mod tests {
     }
 
     #[test]
+    fn a_pen_stroke_has_no_gaps_and_no_fill() {
+        use crate::annotate::{PointF, Tool, COLORS};
+        let gfx = gfx::Gfx::new().unwrap();
+        let painter = ShapePainter::new(&gfx.ctx).unwrap();
+        let capture = capture(120, 80);
+        let screen = upload(&gfx, &capture);
+        // A loop that crosses itself at (60, 40) and turns sharply.
+        let mut pen = Shape::new(Tool::Pen, COLORS[0].0, 5.0, PointF::center(20, 40));
+        for (x, y) in [(100, 40), (100, 10), (60, 10), (60, 70), (20, 70)] {
+            pen.extend(PointF::center(x, y), false);
+        }
+        let area = Rect::new(0, 0, 120, 80);
+        let rendered = render(&gfx.ctx, &painter, &screen, &[pen], area).unwrap();
+        let original = Image::crop(&capture, area);
+        let at =
+            |image: &Image, x: usize, y: usize| image.pixels[(y * 120 + x) * 4..][..4].to_vec();
+        let red = vec![0x4B, 0x4B, 0xFF, 0xFF];
+        // The ends, the turns, the segments and the crossing are solid.
+        for (x, y) in [(20, 40), (40, 40), (100, 40), (100, 25), (100, 10)] {
+            assert_eq!(at(&rendered, x, y), red, "({x}, {y})");
+        }
+        for (x, y) in [(60, 10), (60, 40), (61, 41), (60, 70), (20, 70)] {
+            assert_eq!(at(&rendered, x, y), red, "({x}, {y})");
+        }
+        // The inside of the loop is not filled.
+        for (x, y) in [(80, 25), (40, 55)] {
+            assert_eq!(at(&rendered, x, y), at(&original, x, y), "({x}, {y})");
+        }
+    }
+
+    #[test]
     fn save_is_lossless_and_never_overwrites() {
         // SAFETY: COM for this test thread.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
