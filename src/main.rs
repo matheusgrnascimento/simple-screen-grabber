@@ -19,6 +19,7 @@ mod paths;
 mod settings;
 mod startup;
 mod tray;
+mod ui;
 mod win;
 
 use windows::core::w;

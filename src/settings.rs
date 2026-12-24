@@ -13,26 +13,9 @@ use std::path::{Path, PathBuf};
 
 use windows::core::{w, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
-};
-use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
-};
-use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ValidateRect, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
@@ -50,20 +33,21 @@ use windows::Win32::UI::Shell::{
     FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetClientRect, GetCursorPos, GetSystemMetrics, IsIconic,
-    LoadCursorW, LoadImageW, RegisterClassExW, SetCursor, SetForegroundWindow, SetWindowPos,
-    ShowWindow, HICON, HTCLIENT, IDC_ARROW, IDC_HAND, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED,
-    SM_CXSMICON, SM_CYSMICON, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNORMAL, WA_INACTIVE,
-    WINDOW_EX_STYLE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SIZE,
-    WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_SYSMENU,
+    CreateWindowExW, DestroyWindow, GetCursorPos, GetSystemMetrics, IsIconic, LoadCursorW,
+    LoadImageW, RegisterClassExW, SetCursor, SetForegroundWindow, SetWindowPos, ShowWindow, HICON,
+    HTCLIENT, IDC_ARROW, IDC_HAND, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, SM_CXSMICON, SM_CYSMICON,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNORMAL, WA_INACTIVE, WINDOW_EX_STYLE,
+    WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_SYSCHAR,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED,
+    WS_SYSMENU,
 };
 
 use crate::annotate::COLORS;
 use crate::config::{Change, STROKE_RANGE};
 use crate::fluent::{Color, Theme};
 use crate::hotkey::Hotkey;
+use crate::ui::{Canvas, Colors, Painter, Rect, State};
 use crate::win;
 
 const CLASS: PCWSTR = w!("SimpleScreenGrabber.Settings");
@@ -135,55 +119,6 @@ pub enum Control {
     Cursor,
     Autostart,
     OpenFile,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Rect {
-    left: f32,
-    top: f32,
-    width: f32,
-    height: f32,
-}
-
-impl Rect {
-    const fn new(left: f32, top: f32, width: f32, height: f32) -> Rect {
-        Rect {
-            left,
-            top,
-            width,
-            height,
-        }
-    }
-
-    fn right(&self) -> f32 {
-        self.left + self.width
-    }
-
-    fn bottom(&self) -> f32 {
-        self.top + self.height
-    }
-
-    fn contains(&self, x: f32, y: f32) -> bool {
-        x >= self.left && x < self.right() && y >= self.top && y < self.bottom()
-    }
-
-    fn inset(&self, d: f32) -> Rect {
-        Rect::new(
-            self.left + d,
-            self.top + d,
-            self.width - 2.0 * d,
-            self.height - 2.0 * d,
-        )
-    }
-
-    fn d2d(&self) -> D2D_RECT_F {
-        D2D_RECT_F {
-            left: self.left,
-            top: self.top,
-            right: self.right(),
-            bottom: self.bottom(),
-        }
-    }
 }
 
 fn card(index: usize) -> Rect {
@@ -516,183 +451,6 @@ impl Modifiers {
     }
 }
 
-/// Colors of the window, from the Windows 11 Settings app.
-struct Colors {
-    background: Color,
-    card: Color,
-    card_stroke: Color,
-    text: Color,
-    secondary: Color,
-    disabled: Color,
-    accent: Color,
-    accent_hover: Color,
-    on_accent: Color,
-    control: Color,
-    control_hover: Color,
-    control_pressed: Color,
-    control_stroke: Color,
-    /// Unchecked toggle track and knob.
-    strong_stroke: Color,
-    swatch_ring: Color,
-    caution: Color,
-    critical: Color,
-}
-
-impl Colors {
-    fn new(theme: &Theme) -> Colors {
-        let p = &theme.palette;
-        if theme.high_contrast {
-            return Colors {
-                background: p.flyout,
-                card: p.flyout,
-                card_stroke: p.text,
-                text: p.text,
-                secondary: p.text,
-                disabled: p.text_disabled,
-                accent: p.accent,
-                accent_hover: p.accent,
-                on_accent: p.on_accent,
-                control: p.flyout,
-                control_hover: p.accent,
-                control_pressed: p.accent,
-                control_stroke: p.text,
-                strong_stroke: p.text,
-                swatch_ring: p.text,
-                caution: p.text,
-                critical: p.text,
-            };
-        }
-        if p.dark {
-            Colors {
-                background: Color::rgb(0x20, 0x20, 0x20),
-                card: Color::rgba(0xFF, 0xFF, 0xFF, 0x0D),
-                card_stroke: Color::rgba(0x00, 0x00, 0x00, 0x19),
-                text: p.text,
-                secondary: p.text_secondary,
-                disabled: p.text_disabled,
-                accent: p.accent,
-                accent_hover: Color::rgba(p.accent.r, p.accent.g, p.accent.b, 0xE6),
-                on_accent: p.on_accent,
-                control: Color::rgba(0xFF, 0xFF, 0xFF, 0x0F),
-                control_hover: Color::rgba(0xFF, 0xFF, 0xFF, 0x15),
-                control_pressed: Color::rgba(0xFF, 0xFF, 0xFF, 0x08),
-                control_stroke: Color::rgba(0xFF, 0xFF, 0xFF, 0x12),
-                strong_stroke: Color::rgba(0xFF, 0xFF, 0xFF, 0x8B),
-                swatch_ring: p.swatch_ring,
-                caution: Color::rgb(0xFC, 0xE1, 0x00),
-                critical: Color::rgb(0xFF, 0x99, 0xA4),
-            }
-        } else {
-            Colors {
-                background: Color::rgb(0xF3, 0xF3, 0xF3),
-                card: Color::rgba(0xFF, 0xFF, 0xFF, 0xB3),
-                card_stroke: Color::rgba(0x00, 0x00, 0x00, 0x0F),
-                text: p.text,
-                secondary: p.text_secondary,
-                disabled: p.text_disabled,
-                accent: p.accent,
-                accent_hover: Color::rgba(p.accent.r, p.accent.g, p.accent.b, 0xE6),
-                on_accent: p.on_accent,
-                control: Color::rgba(0xFF, 0xFF, 0xFF, 0xB3),
-                control_hover: Color::rgba(0xF9, 0xF9, 0xF9, 0x80),
-                control_pressed: Color::rgba(0xF9, 0xF9, 0xF9, 0x4D),
-                control_stroke: Color::rgba(0x00, 0x00, 0x00, 0x14),
-                strong_stroke: Color::rgba(0x00, 0x00, 0x00, 0x72),
-                swatch_ring: p.swatch_ring,
-                caution: Color::rgb(0x9D, 0x5D, 0x00),
-                critical: Color::rgb(0xC4, 0x2B, 0x1C),
-            }
-        }
-    }
-}
-
-fn d2d(c: Color) -> D2D1_COLOR_F {
-    crate::gfx::color(c)
-}
-
-struct Formats {
-    title: IDWriteTextFormat,
-    body: IDWriteTextFormat,
-    caption: IDWriteTextFormat,
-    centered: IDWriteTextFormat,
-    glyph: IDWriteTextFormat,
-}
-
-impl Formats {
-    fn new() -> Result<Formats> {
-        // SAFETY: plain DirectWrite factory calls with constant arguments.
-        unsafe {
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let variable = font_exists(&dwrite, w!("Segoe UI Variable Text"));
-            let (display, text) = if variable {
-                (
-                    w!("Segoe UI Variable Display"),
-                    w!("Segoe UI Variable Text"),
-                )
-            } else {
-                (w!("Segoe UI"), w!("Segoe UI"))
-            };
-            let icons = if font_exists(&dwrite, w!("Segoe Fluent Icons")) {
-                w!("Segoe Fluent Icons")
-            } else {
-                w!("Segoe MDL2 Assets")
-            };
-            let make = |family: PCWSTR,
-                        weight: DWRITE_FONT_WEIGHT,
-                        size: f32|
-             -> Result<IDWriteTextFormat> {
-                let f = dwrite.CreateTextFormat(
-                    family,
-                    None,
-                    weight,
-                    DWRITE_FONT_STYLE_NORMAL,
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    size,
-                    w!("en-us"),
-                )?;
-                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                let sign = dwrite.CreateEllipsisTrimmingSign(&f)?;
-                let trimming = DWRITE_TRIMMING {
-                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                    delimiter: 0,
-                    delimiterCount: 0,
-                };
-                f.SetTrimming(&trimming, &sign)?;
-                Ok(f)
-            };
-            let formats = Formats {
-                title: make(display, DWRITE_FONT_WEIGHT_SEMI_BOLD, 28.0)?,
-                body: make(text, DWRITE_FONT_WEIGHT_NORMAL, 14.0)?,
-                caption: make(text, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
-                centered: make(text, DWRITE_FONT_WEIGHT_NORMAL, 14.0)?,
-                glyph: make(icons, DWRITE_FONT_WEIGHT_NORMAL, 12.0)?,
-            };
-            for f in [&formats.centered, &formats.glyph] {
-                f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
-            }
-            Ok(formats)
-        }
-    }
-}
-
-fn font_exists(dwrite: &IDWriteFactory, family: PCWSTR) -> bool {
-    let mut collection = None;
-    // SAFETY: plain queries.
-    unsafe {
-        if dwrite
-            .GetSystemFontCollection(&mut collection, false)
-            .is_err()
-        {
-            return false;
-        }
-        let (mut index, mut found) = (0, BOOL(0));
-        collection.is_some_and(|c| {
-            c.FindFamilyName(family, &mut index, &mut found).is_ok() && found.as_bool()
-        })
-    }
-}
-
 /// The reply to a window message.
 #[derive(Default)]
 pub struct Reply {
@@ -715,9 +473,7 @@ pub struct Settings {
     form: Form,
     colors: Colors,
     mica: bool,
-    factory: ID2D1Factory,
-    target: Option<(ID2D1HwndRenderTarget, ID2D1SolidColorBrush)>,
-    formats: Formats,
+    canvas: Canvas,
 }
 
 impl Settings {
@@ -805,10 +561,7 @@ impl Settings {
             form: Form::new(values),
             colors: Colors::new(&theme),
             mica: false,
-            // SAFETY: creates a factory owned by the window.
-            factory: unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? },
-            target: None,
-            formats: Formats::new()?,
+            canvas: Canvas::new(hwnd)?,
         };
         settings.apply_theme(&theme);
         // SAFETY: shows this thread's window.
@@ -896,11 +649,6 @@ impl Settings {
         }
     }
 
-    fn scale(&self) -> f32 {
-        // SAFETY: plain query.
-        unsafe { GetDpiForWindow(self.hwnd) as f32 / 96.0 }
-    }
-
     fn invalidate(&self) {
         // SAFETY: this thread's window.
         unsafe {
@@ -909,7 +657,7 @@ impl Settings {
     }
 
     pub fn message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Reply {
-        let scale = self.scale();
+        let scale = self.canvas.scale();
         let point = || {
             (
                 win::x_of(lparam.0) as f32 / scale,
@@ -932,19 +680,9 @@ impl Settings {
                 action: None,
             },
             WM_SIZE => {
-                if let Some((target, _)) = &self.target {
-                    let (w, h) = (
-                        win::low_word(lparam.0 as usize),
-                        win::low_word((lparam.0 as usize) >> 16),
-                    );
-                    // SAFETY: resizes this window's target.
-                    unsafe {
-                        let _ = target.Resize(&D2D_SIZE_U {
-                            width: w,
-                            height: h,
-                        });
-                    }
-                }
+                let size = lparam.0 as usize;
+                self.canvas
+                    .resize(win::low_word(size), win::low_word(size >> 16));
                 Reply::handled(None)
             }
             WM_DPICHANGED => {
@@ -961,7 +699,7 @@ impl Settings {
                         SWP_NOZORDER | SWP_NOACTIVATE,
                     );
                 }
-                self.target = None;
+                self.canvas.reset();
                 self.invalidate();
                 Reply::handled(None)
             }
@@ -1058,165 +796,19 @@ impl Settings {
     }
 
     fn render(&mut self) -> Result<()> {
-        if self.target.is_none() {
-            let scale = self.scale();
-            let mut client = RECT::default();
-            // SAFETY: plain query; the target is owned by this window.
-            unsafe {
-                GetClientRect(self.hwnd, &mut client)?;
-                let props = D2D1_RENDER_TARGET_PROPERTIES {
-                    r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-                    pixelFormat: D2D1_PIXEL_FORMAT {
-                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                    },
-                    ..Default::default()
-                };
-                let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-                    hwnd: self.hwnd,
-                    pixelSize: D2D_SIZE_U {
-                        width: client.right as u32,
-                        height: client.bottom as u32,
-                    },
-                    presentOptions: D2D1_PRESENT_OPTIONS_NONE,
-                };
-                let target = self.factory.CreateHwndRenderTarget(&props, &hwnd_props)?;
-                target.SetDpi(96.0 * scale, 96.0 * scale);
-                target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-                let brush = target.CreateSolidColorBrush(&d2d(self.colors.text), None)?;
-                self.target = Some((target, brush));
-            }
-        }
-        let Some((target, brush)) = &self.target else {
-            return Ok(());
-        };
-        let painter = Painter {
-            target,
-            brush,
-            formats: &self.formats,
-        };
-        // SAFETY: one BeginDraw/EndDraw pair on this thread's target.
-        unsafe { target.BeginDraw() };
-        draw(&painter, &self.form, &self.colors, self.mica);
-        // SAFETY: closes the BeginDraw above.
-        if unsafe { target.EndDraw(None, None) }.is_err() {
-            // The target is recreated on the next paint.
-            self.target = None;
-        }
-        Ok(())
+        let (form, colors, mica) = (&self.form, &self.colors, self.mica);
+        self.canvas.draw(|p| draw(p, form, colors, mica))
     }
 }
 
 impl Drop for Settings {
     fn drop(&mut self) {
-        self.target = None;
+        self.canvas.reset();
         // SAFETY: the window belongs to this thread and is not used after.
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }
     }
-}
-
-/// Drawing helpers over one render target.
-struct Painter<'a> {
-    target: &'a ID2D1HwndRenderTarget,
-    brush: &'a ID2D1SolidColorBrush,
-    formats: &'a Formats,
-}
-
-impl Painter<'_> {
-    fn fill(&self, r: Rect, color: Color, radius: f32) {
-        // SAFETY: drawing with resources of this target, inside BeginDraw.
-        unsafe {
-            self.brush.SetColor(&d2d(color));
-            self.target.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: r.d2d(),
-                    radiusX: radius,
-                    radiusY: radius,
-                },
-                self.brush,
-            );
-        }
-    }
-
-    fn stroke(&self, r: Rect, color: Color, radius: f32, width: f32) {
-        let r = r.inset(width / 2.0);
-        // SAFETY: as above.
-        unsafe {
-            self.brush.SetColor(&d2d(color));
-            self.target.DrawRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: r.d2d(),
-                    radiusX: radius,
-                    radiusY: radius,
-                },
-                self.brush,
-                width,
-                None,
-            );
-        }
-    }
-
-    fn disc(&self, x: f32, y: f32, radius: f32, color: Color) {
-        // SAFETY: as above.
-        unsafe {
-            self.brush.SetColor(&d2d(color));
-            self.target.FillEllipse(&ellipse(x, y, radius), self.brush);
-        }
-    }
-
-    fn ring(&self, x: f32, y: f32, radius: f32, color: Color, width: f32) {
-        // SAFETY: as above.
-        unsafe {
-            self.brush.SetColor(&d2d(color));
-            self.target
-                .DrawEllipse(&ellipse(x, y, radius), self.brush, width, None);
-        }
-    }
-
-    fn text(&self, s: &str, format: &IDWriteTextFormat, r: Rect, color: Color) {
-        let wide: Vec<u16> = s.encode_utf16().collect();
-        // SAFETY: as above.
-        unsafe {
-            self.brush.SetColor(&d2d(color));
-            self.target.DrawText(
-                &wide,
-                format,
-                &r.d2d(),
-                self.brush,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-        }
-    }
-
-    /// A standard button: fill by state, then a 1-DIP border.
-    fn button(&self, r: Rect, c: &Colors, state: State, border: Color) {
-        let fill = match state {
-            State::Pressed => c.control_pressed,
-            State::Hover => c.control_hover,
-            State::Normal | State::Disabled => c.control,
-        };
-        self.fill(r, fill, 4.0);
-        self.stroke(r, border, 4.0, 1.0);
-    }
-}
-
-fn ellipse(x: f32, y: f32, radius: f32) -> D2D1_ELLIPSE {
-    D2D1_ELLIPSE {
-        point: windows_numerics::Vector2 { X: x, Y: y },
-        radiusX: radius,
-        radiusY: radius,
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum State {
-    Normal,
-    Hover,
-    Pressed,
-    Disabled,
 }
 
 fn state(form: &Form, control: Control) -> State {
@@ -1264,15 +856,11 @@ fn shortcut_note(form: &Form) -> (String, Note) {
 fn draw(p: &Painter, form: &Form, c: &Colors, mica: bool) {
     let v = &form.values;
     let f = p.formats;
-    // SAFETY: inside the BeginDraw of `p.target`.
-    unsafe {
-        let background = if mica {
-            Color::rgba(0, 0, 0, 0)
-        } else {
-            c.background
-        };
-        p.target.Clear(Some(&d2d(background)));
-    }
+    p.clear(if mica {
+        Color::rgba(0, 0, 0, 0)
+    } else {
+        c.background
+    });
     p.text(
         "Settings",
         &f.title,

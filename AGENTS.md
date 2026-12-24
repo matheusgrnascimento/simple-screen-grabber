@@ -26,6 +26,8 @@ Simple Screen Grabber is a Windows desktop app for screenshots: press a shortcut
 - `src/overlay/`: the overlay window, session and input (`mod.rs`), selection geometry (`selection.rs`), toolbar layout and hit testing (`toolbar.rs`), label placement (`layout.rs`), drawing, Acrylic and shadows (`render.rs`), and the instant dimming window (`dimmer.rs`).
 - `src/annotate/`: tools, shapes and undo history (`mod.rs`), drawn with Direct2D by `draw.rs` for both the overlay and the export.
 - `src/export/`: the output image, cropping, drawing with annotations and saving (`mod.rs`), PNG with WIC (`png.rs`), the clipboard with delayed rendering (`clipboard.rs`).
+- `src/settings.rs`: the settings window.
+- `src/ui.rs`: Direct2D drawing for the small windows: colors, fonts and controls.
 - `src/fluent/`: palette and theme with the Windows settings (`mod.rs`), registry reads, dark menus (`menus.rs`).
 - `src/config.rs`: settings file, its parser and portable mode.
 - `src/paths.rs`: known folders and file naming.
