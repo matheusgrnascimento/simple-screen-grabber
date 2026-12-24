@@ -174,7 +174,7 @@ impl Change {
     /// The key and its value as written in the file.
     fn entry(&self) -> (&'static str, String) {
         match self {
-            Change::Hotkey(hotkey) => ("hotkey", format!("\"{hotkey}\"")),
+            Change::Hotkey(hotkey) => ("hotkey", double_quote(&hotkey.to_string())),
             Change::SaveFolder(None) => ("save_folder", "''".into()),
             Change::SaveFolder(Some(path)) => ("save_folder", quote(&path.to_string_lossy())),
             Change::Color(index) => {
@@ -199,12 +199,17 @@ fn quote(text: &str) -> String {
     if !text.contains('\'') && !text.contains('\n') {
         format!("'{text}'")
     } else {
-        let escaped = text
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n");
-        format!("\"{escaped}\"")
+        double_quote(text)
     }
+}
+
+/// Text as a TOML string in double quotes, with escapes.
+fn double_quote(text: &str) -> String {
+    let escaped = text
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    format!("\"{escaped}\"")
 }
 
 /// `text` with the line of `key` set to `key = literal`, or the entry
@@ -540,6 +545,21 @@ mod tests {
         assert_eq!(config.stroke_width, 9.0);
         let (key, literal) = Change::SaveFolder(None).entry();
         assert_eq!(parse_ok(&set_value(&text, key, &literal)).save_folder, None);
+    }
+
+    #[test]
+    fn every_key_the_shortcut_box_takes_reads_back() {
+        let mut taken = 0;
+        for key in 0..=0xFF {
+            let Some(Ok(hotkey)) = Hotkey::from_keys(key, true, false, false, false) else {
+                continue;
+            };
+            let (name, literal) = Change::Hotkey(hotkey).entry();
+            let config = parse_ok(&set_value(&template(), name, &literal));
+            assert_eq!(config.hotkey, hotkey, "{literal}");
+            taken += 1;
+        }
+        assert!(taken > 100, "{taken}");
     }
 
     #[test]
