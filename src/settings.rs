@@ -69,6 +69,9 @@ use crate::win;
 const CLASS: PCWSTR = w!("SimpleScreenGrabber.Settings");
 /// `WM_MOUSELEAVE`, from the common controls headers.
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// The bit of a key message's `lParam` set while the key is held: the
+/// message is an automatic repeat.
+const KEY_WAS_DOWN: isize = 1 << 30;
 /// `DWMWA_USE_IMMERSIVE_DARK_MODE` and `DWMWA_SYSTEMBACKDROP_TYPE`.
 const DWMWA_DARK_MODE: i32 = 20;
 const DWMWA_BACKDROP: i32 = 38;
@@ -421,6 +424,24 @@ impl Form {
             }
             _ => (false, None),
         }
+    }
+
+    /// A key press that Windows repeats while the key is held. It only moves
+    /// the focus and steps the stroke width: the Enter that opens the
+    /// shortcut box must not become the shortcut, nor the Esc that leaves it
+    /// close the window.
+    pub fn key_repeat(&mut self, key: u16, mods: Modifiers) -> (bool, Option<Action>) {
+        let once = match key {
+            k if k == VK_ESCAPE.0 => true,
+            k if k == VK_RETURN.0 || k == VK_SPACE.0 => {
+                !matches!(self.focus, Some(Control::Thinner | Control::Thicker))
+            }
+            _ => false,
+        };
+        if self.recording || once {
+            return (true, None);
+        }
+        self.key_down(key, mods)
     }
 
     /// Moves the focus to the next (1) or previous (-1) enabled control.
@@ -998,7 +1019,12 @@ impl Settings {
                 Reply::handled(action)
             }
             WM_KEYDOWN | WM_SYSKEYDOWN => {
-                let (handled, action) = self.form.key_down(wparam.0 as u16, Modifiers::current());
+                let (key, mods) = (wparam.0 as u16, Modifiers::current());
+                let (handled, action) = if lparam.0 & KEY_WAS_DOWN != 0 {
+                    self.form.key_repeat(key, mods)
+                } else {
+                    self.form.key_down(key, mods)
+                };
                 self.invalidate();
                 // While listening, Alt and F10 must not open the window menu.
                 if handled || self.form.recording || action.is_some() {
@@ -1669,6 +1695,52 @@ mod tests {
         let mut form = Form::new(values());
         form.key_down(VK_TAB.0, shift);
         assert_eq!(form.focus, Some(Control::OpenFile));
+    }
+
+    #[test]
+    fn a_held_key_does_not_set_the_shortcut() {
+        let mut form = Form::new(values());
+        form.key_down(VK_TAB.0, NONE);
+        assert_eq!(form.focus, Some(Control::Hotkey));
+        assert_eq!(
+            form.key_down(VK_RETURN.0, NONE),
+            (true, Some(Action::Recording(true)))
+        );
+        // Still holding Enter: the box keeps listening.
+        assert_eq!(form.key_repeat(VK_RETURN.0, NONE), (true, None));
+        assert!(form.recording);
+        // Pressed again on purpose, it is a shortcut like any other.
+        let enter = Hotkey::parse("Enter").unwrap();
+        assert_eq!(
+            form.key_down(VK_RETURN.0, NONE),
+            (true, Some(Action::Change(Change::Hotkey(enter))))
+        );
+        // Holding it does not open the box again.
+        assert_eq!(form.key_repeat(VK_RETURN.0, NONE), (true, None));
+        assert!(!form.recording);
+    }
+
+    #[test]
+    fn a_held_escape_leaves_the_shortcut_box_only() {
+        let mut form = Form::new(values());
+        click(&mut form, Control::Hotkey);
+        form.key_down(VK_ESCAPE.0, NONE);
+        assert!(!form.recording);
+        assert_eq!(form.key_repeat(VK_ESCAPE.0, NONE), (true, None));
+    }
+
+    #[test]
+    fn held_keys_step_the_width_and_move_the_focus() {
+        let mut form = Form::new(values());
+        form.focus = Some(Control::Thicker);
+        assert_eq!(
+            form.key_repeat(VK_SPACE.0, NONE),
+            (true, Some(Action::Change(Change::StrokeWidth(4))))
+        );
+        form.key_repeat(VK_TAB.0, NONE);
+        assert_eq!(form.focus, Some(Control::Cursor));
+        // A held key does not flip a switch back and forth.
+        assert_eq!(form.key_repeat(VK_SPACE.0, NONE), (true, None));
     }
 
     #[test]
