@@ -38,7 +38,7 @@ Every toolbar button has a tooltip with its shortcut. Launching the app again wh
 
 ## Settings
 
-**Settings...** in the tray menu (or `"Simple Screen Grabber.exe" --settings`) opens the settings window. To change the shortcut, click it and press the new keys (Esc cancels); a shortcut owned by another app is refused. Every change applies at once and is written to `config.toml`, rewriting only that setting's line, so comments stay.
+**Settings...** in the tray menu (or `"Simple Screen Grabber.exe" --settings`) opens the settings window. To change the shortcut, click it and press the new keys (Esc cancels); a shortcut owned by another app is refused, and the window warns when the shortcut takes a key that other apps need for typing. Every change applies at once and is written to `config.toml`, rewriting only that setting's line, so comments stay.
 
 **Edit the settings file**, at the bottom of the window, opens `config.toml`, writing it from a commented template the first time. It lives in `%APPDATA%\simple-screen-grabber`, or next to the executable in portable mode. Changes made by hand apply when the file is saved; invalid values keep the defaults and a notification names the line.
 

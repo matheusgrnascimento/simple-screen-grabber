@@ -101,6 +101,24 @@ impl Hotkey {
         )
     }
 
+    /// Whether the shortcut takes a key that types, edits or moves the
+    /// caret, with no modifier but Shift: that key then stops working in
+    /// every other app.
+    pub fn takes_typing_key(&self) -> bool {
+        let typing = matches!(
+            self.key,
+            // Backspace, Tab, Enter, Escape, Space.
+            0x08 | 0x09 | 0x0D | 0x1B | 0x20
+            // PageUp to the arrows, then Delete.
+            | 0x21..=0x28 | 0x2E
+            // Digits, letters and the numpad.
+            | 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F
+            // Punctuation, whose place depends on the keyboard layout.
+            | 0xBA..=0xC2 | 0xDB..=0xDF | 0xE2
+        );
+        typing && !self.ctrl && !self.alt && !self.win
+    }
+
     fn modifiers(&self) -> HOT_KEY_MODIFIERS {
         let mut flags = MOD_NOREPEAT;
         for (on, flag) in [
@@ -295,6 +313,18 @@ mod tests {
         let odd = Hotkey::parse("Ctrl+0xE2").unwrap();
         assert_eq!(odd.to_string(), "Ctrl+0xE2");
         assert_eq!(Hotkey::parse(&odd.to_string()), Ok(odd));
+    }
+
+    #[test]
+    fn tells_which_shortcuts_take_a_typing_key() {
+        for text in [
+            "S", "Shift+S", "7", "*", "Enter", "Space", "Up", ";", "0xE2",
+        ] {
+            assert!(Hotkey::parse(text).unwrap().takes_typing_key(), "{text}");
+        }
+        for text in ["Ctrl+Alt+S", "Alt+1", "Win+S", "F9", "PrintScreen", "Pause"] {
+            assert!(!Hotkey::parse(text).unwrap().takes_typing_key(), "{text}");
+        }
     }
 
     #[test]

@@ -534,6 +534,7 @@ struct Colors {
     /// Unchecked toggle track and knob.
     strong_stroke: Color,
     swatch_ring: Color,
+    caution: Color,
     critical: Color,
 }
 
@@ -557,6 +558,7 @@ impl Colors {
                 control_stroke: p.text,
                 strong_stroke: p.text,
                 swatch_ring: p.text,
+                caution: p.text,
                 critical: p.text,
             };
         }
@@ -577,6 +579,7 @@ impl Colors {
                 control_stroke: Color::rgba(0xFF, 0xFF, 0xFF, 0x12),
                 strong_stroke: Color::rgba(0xFF, 0xFF, 0xFF, 0x8B),
                 swatch_ring: p.swatch_ring,
+                caution: Color::rgb(0xFC, 0xE1, 0x00),
                 critical: Color::rgb(0xFF, 0x99, 0xA4),
             }
         } else {
@@ -596,6 +599,7 @@ impl Colors {
                 control_stroke: Color::rgba(0x00, 0x00, 0x00, 0x14),
                 strong_stroke: Color::rgba(0x00, 0x00, 0x00, 0x72),
                 swatch_ring: p.swatch_ring,
+                caution: Color::rgb(0x9D, 0x5D, 0x00),
                 critical: Color::rgb(0xC4, 0x2B, 0x1C),
             }
         }
@@ -1236,6 +1240,27 @@ fn folder_text(values: &Values) -> String {
     }
 }
 
+/// How much the line under a card's title stands out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Note {
+    Plain,
+    Caution,
+    Critical,
+}
+
+/// The line under "Capture shortcut".
+fn shortcut_note(form: &Form) -> (String, Note) {
+    let hotkey = form.values.hotkey;
+    match &form.error {
+        Some(err) => (err.clone(), Note::Critical),
+        None if form.recording => ("Press the keys, or Esc to cancel".into(), Note::Plain),
+        None if hotkey.takes_typing_key() => {
+            (format!("{hotkey} won't work in other apps"), Note::Caution)
+        }
+        None => ("Starts a capture from any app".into(), Note::Plain),
+    }
+}
+
 fn draw(p: &Painter, form: &Form, c: &Colors, mica: bool) {
     let v = &form.values;
     let f = p.formats;
@@ -1257,15 +1282,16 @@ fn draw(p: &Painter, form: &Form, c: &Colors, mica: bool) {
 
     // The cards: title and description on the left, the control on the
     // right.
+    let (shortcut, note) = shortcut_note(form);
     let rows: [(&str, String, Option<Color>); CARD_COUNT] = [
         (
             "Capture shortcut",
-            match (&form.error, form.recording) {
-                (Some(err), _) => err.clone(),
-                (None, true) => "Press the keys, or Esc to cancel".into(),
-                (None, false) => "Starts a capture from any app".into(),
+            shortcut,
+            match note {
+                Note::Plain => None,
+                Note::Caution => Some(c.caution),
+                Note::Critical => Some(c.critical),
             },
-            form.error.as_ref().map(|_| c.critical),
         ),
         ("Screenshots folder", folder_text(v), None),
         (
@@ -1741,6 +1767,23 @@ mod tests {
         assert_eq!(form.focus, Some(Control::Cursor));
         // A held key does not flip a switch back and forth.
         assert_eq!(form.key_repeat(VK_SPACE.0, NONE), (true, None));
+    }
+
+    #[test]
+    fn a_shortcut_that_takes_a_typing_key_warns() {
+        let mut v = values();
+        assert_eq!(shortcut_note(&Form::new(v.clone())).1, Note::Plain);
+        v.hotkey = Hotkey::parse("S").unwrap();
+        let mut form = Form::new(v);
+        assert_eq!(
+            shortcut_note(&form),
+            ("S won't work in other apps".into(), Note::Caution)
+        );
+        // Listening and errors come first.
+        click(&mut form, Control::Hotkey);
+        assert_eq!(shortcut_note(&form).1, Note::Plain);
+        form.hotkey_failed("S is used by another app".into());
+        assert_eq!(shortcut_note(&form).1, Note::Critical);
     }
 
     #[test]
