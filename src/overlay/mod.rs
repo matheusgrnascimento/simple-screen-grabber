@@ -44,14 +44,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetCursorPos, GetSystemMetrics, KillTimer, LoadCursorW, PostMessageW,
-    RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
-    CS_DBLCLKS, HCURSOR, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_SIZEALL, IDC_SIZENESW,
-    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SM_CXDRAG, SM_CYDRAG, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_HIDE, WA_INACTIVE, WHEEL_DELTA, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW,
-    WNDPROC, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW,
+    KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SetCursor, SetForegroundWindow,
+    SetTimer, SetWindowPos, ShowWindow, CS_DBLCLKS, GWL_EXSTYLE, HCURSOR, HTCLIENT, HWND_NOTOPMOST,
+    HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
+    IDC_SIZEWE, MA_ACTIVATEANDEAT, SM_CXDRAG, SM_CYDRAG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SW_HIDE, WA_INACTIVE, WHEEL_DELTA, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
+    WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WNDPROC, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use self::selection::Handle;
@@ -316,6 +317,9 @@ pub struct Overlay {
     default_width: f32,
     /// Whether captures include the mouse pointer.
     include_cursor: bool,
+    /// Another window has the focus and the overlay waits behind it, to
+    /// keep the annotations.
+    waiting: bool,
     /// Dims the screen at once while it is being copied.
     dimmer: Option<dimmer::Dimmer>,
     /// The steps of the last `open`, for the benchmark.
@@ -409,6 +413,7 @@ impl Overlay {
             default_color: DEFAULT_COLOR,
             default_width: 3.0,
             include_cursor: false,
+            waiting: false,
             dimmer,
             last_open: OpenTimings::default(),
             last_size: (0, 0),
@@ -482,9 +487,16 @@ impl Overlay {
         self.invalidate();
     }
 
-    /// Captures the screen and shows the overlay.
+    /// Captures the screen and shows the overlay, or brings back the one
+    /// that is open.
     pub fn open(&mut self) -> Result<()> {
         if self.session.is_some() {
+            self.come_back();
+            // SAFETY: activates this thread's window.
+            unsafe {
+                let _ = SetForegroundWindow(self.hwnd);
+                let _ = SetFocus(Some(self.hwnd));
+            }
             return Ok(());
         }
         let started = Instant::now();
@@ -598,7 +610,52 @@ impl Overlay {
 
     /// Whether the overlay is open and gets the keys.
     pub fn has_keyboard(&self) -> bool {
-        self.session.is_some()
+        self.session.is_some() && !self.waiting
+    }
+
+    /// The overlay got or lost the focus. Losing it closes the overlay,
+    /// unless that would throw annotations away.
+    fn focus_changed(&mut self, focused: bool) -> Option<Event> {
+        let session = self.session.as_ref()?;
+        if focused {
+            self.come_back();
+        } else if session.history.shapes().is_empty() {
+            return Some(Event::Close);
+        } else {
+            self.step_aside();
+        }
+        None
+    }
+
+    /// Goes behind the window that took the focus, so it can be used.
+    fn step_aside(&mut self) {
+        self.waiting = true;
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: changes the order of this thread's window; the window in
+        // front is only queried and used as a position.
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+            // That leaves it above every normal window, also the one in
+            // front. After a topmost one it would be topmost again.
+            let front = GetForegroundWindow();
+            let topmost = GetWindowLongPtrW(front, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            if !front.is_invalid() && front != self.hwnd && !topmost {
+                let _ = SetWindowPos(self.hwnd, Some(front), 0, 0, 0, 0, flags);
+            }
+        }
+    }
+
+    /// Covers the screen again after [`Self::step_aside`].
+    fn come_back(&mut self) {
+        if !self.waiting {
+            return;
+        }
+        self.waiting = false;
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: changes the order of this thread's window.
+        unsafe {
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
     }
 
     fn hide_dimmer(&self) {
@@ -624,6 +681,7 @@ impl Overlay {
         if self.session.take().is_none() {
             return;
         }
+        self.waiting = false;
         self.painter.release();
         self.stop_fade();
         // SAFETY: hides this thread's window; releases the mouse if held.
@@ -890,10 +948,12 @@ impl Overlay {
                 };
                 self.key_down(wparam.0 as u16, ctrl, shift)
             }
-            WM_ACTIVATE if win::low_word(wparam.0) == WA_INACTIVE => Reply {
+            WM_ACTIVATE => Reply {
                 result: None,
-                event: self.session.as_ref().map(|_| Event::Close),
+                event: self.focus_changed(win::low_word(wparam.0) != WA_INACTIVE),
             },
+            // The click that brings the overlay back does nothing else.
+            WM_MOUSEACTIVATE if self.waiting => Reply::handled(MA_ACTIVATEANDEAT as isize),
             WM_DISPLAYCHANGE => Reply::event(Event::Close),
             // The window spans monitors on purpose: ignore DPI changes.
             WM_DPICHANGED => Reply::handled(0),
@@ -1500,6 +1560,33 @@ mod input_tests {
         assert_eq!(key(&mut overlay, VK_ESCAPE.0).event, Some(Event::Close));
         overlay.close();
         assert!(overlay.session.is_none());
+    }
+
+    #[test]
+    fn losing_the_focus_keeps_annotations() {
+        const LOST: WPARAM = WPARAM(WA_INACTIVE as usize);
+        const CLICKED: WPARAM = WPARAM(2);
+        let mut overlay = overlay();
+        drag(&mut overlay, (100, 100), (300, 250));
+        assert!(overlay.has_keyboard());
+        // Nothing to lose: it closes.
+        let reply = overlay.message(WM_ACTIVATE, LOST, LPARAM(0));
+        assert_eq!(reply.event, Some(Event::Close));
+
+        key(&mut overlay, u16::from(b'R'));
+        drag(&mut overlay, (150, 150), (200, 200));
+        let reply = overlay.message(WM_ACTIVATE, LOST, LPARAM(0));
+        assert_eq!(reply.event, None);
+        assert!(!overlay.has_keyboard());
+        assert_eq!(session(&overlay).history.shapes().len(), 1);
+        // The click that returns to it only activates it.
+        let reply = overlay.message(WM_MOUSEACTIVATE, WPARAM(0), LPARAM(0));
+        assert_eq!(reply.result, Some(LRESULT(MA_ACTIVATEANDEAT as isize)));
+        overlay.message(WM_ACTIVATE, CLICKED, LPARAM(0));
+        assert!(overlay.has_keyboard());
+        let reply = overlay.message(WM_MOUSEACTIVATE, WPARAM(0), LPARAM(0));
+        assert_eq!(reply.result, None);
+        assert_eq!(key(&mut overlay, VK_ESCAPE.0).event, Some(Event::Close));
     }
 
     #[test]

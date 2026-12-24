@@ -36,6 +36,8 @@ In the overlay:
 
 Every toolbar button has a tooltip with its shortcut. Launching the app again while it runs, or clicking the tray icon, also starts a capture.
 
+When another window takes the focus, the overlay closes, unless it has annotations: then it waits behind that window until you click it or press the shortcut again.
+
 ## Settings
 
 **Settings...** in the tray menu (or `"Simple Screen Grabber.exe" --settings`) opens the settings window. To change the shortcut, click it and press the new keys (Esc cancels); a shortcut owned by another app is refused, and the window warns when the shortcut takes a key that other apps need for typing. Every change applies at once and is written to `config.toml`, rewriting only that setting's line, so comments stay.
