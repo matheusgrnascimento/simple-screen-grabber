@@ -151,6 +151,11 @@ impl RectF {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
 
+    /// The rectangle with every edge moved out by `d`.
+    pub fn grown(&self, d: f32) -> RectF {
+        RectF::new(self.left - d, self.top - d, self.right + d, self.bottom + d)
+    }
+
     /// The rectangle with its edges rounded to whole pixels.
     pub fn snapped(&self) -> RectF {
         RectF::new(

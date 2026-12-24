@@ -1134,7 +1134,11 @@ impl Overlay {
                 }
             }
             Drag::Drawing => {
-                if let Some(shape) = session.drawing.take().filter(Shape::is_visible) {
+                // Annotations only show inside the selection: one drawn
+                // outside it would be an undo step that changes nothing.
+                let selection = session.selection.unwrap_or_default();
+                let shape = session.drawing.take();
+                if let Some(shape) = shape.filter(|s| s.is_visible() && s.touches(selection)) {
                     session.history.push(shape);
                 }
             }
@@ -1595,6 +1599,23 @@ mod input_tests {
         assert_eq!([wheel(100), wheel(-60), wheel(-60)], [4.0, 4.0, 3.0]);
         assert_eq!(wheel(-240), 1.0);
         assert_eq!(wheel(-120), MIN_WIDTH);
+    }
+
+    #[test]
+    fn shapes_outside_the_selection_are_not_kept() {
+        let mut overlay = overlay();
+        drag(&mut overlay, (100, 100), (300, 250));
+        key(&mut overlay, u16::from(b'P'));
+        drag(&mut overlay, (150, 150), (200, 200));
+        let undo = button_center(&overlay, Button::Undo);
+        click(&mut overlay, undo);
+        // Nothing shows: no undo step, and the undone shape can come back.
+        drag(&mut overlay, (500, 400), (600, 500));
+        assert!(!session(&overlay).history.can_undo());
+        assert!(session(&overlay).history.can_redo());
+        // From outside into the selection is an annotation.
+        drag(&mut overlay, (500, 400), (200, 200));
+        assert_eq!(session(&overlay).history.shapes().len(), 1);
     }
 
     #[test]

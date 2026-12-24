@@ -7,6 +7,7 @@
 pub mod draw;
 
 use crate::fluent::Color;
+use crate::geometry::{Rect, RectF};
 
 /// A drawing tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +157,42 @@ impl Shape {
         }
     }
 
+    /// Whether the shape draws anything inside `area`. Unlike its bounds,
+    /// this follows the stroke: a rectangle around the area or a line past
+    /// its corner does not touch it.
+    pub fn touches(&self, area: Rect) -> bool {
+        let half = self.stroke_width() / 2.0;
+        let near = |a, b, margin| crosses(a, b, RectF::from(area).grown(margin));
+        let (first, last) = (self.points[0], self.points[self.points.len() - 1]);
+        match self.tool {
+            Tool::Rectangle => {
+                let (b, d) = (PointF::new(last.x, first.y), PointF::new(first.x, last.y));
+                [(first, b), (b, last), (last, d), (d, first)]
+                    .into_iter()
+                    .any(|(from, to)| near(from, to, half))
+            }
+            Tool::Arrow => {
+                // The head is wider than the shaft.
+                let length = first.distance(last).max(1.0);
+                let head = draw::arrow_head_length(self.width).min(length);
+                let t = head / length;
+                let base = PointF::new(
+                    last.x + (first.x - last.x) * t,
+                    last.y + (first.y - last.y) * t,
+                );
+                near(first, last, half) || near(base, last, head * draw::HEAD_SPREAD)
+            }
+            Tool::Line => near(first, last, half),
+            Tool::Pen => {
+                near(first, first, half)
+                    || self
+                        .points
+                        .windows(2)
+                        .any(|pair| near(pair[0], pair[1], half))
+            }
+        }
+    }
+
     /// The area the shape covers, including its stroke and arrow head.
     pub fn bounds(&self) -> (PointF, PointF) {
         let margin = self.stroke_width() / 2.0
@@ -175,6 +212,28 @@ impl Shape {
             PointF::new(max.x + margin, max.y + margin),
         )
     }
+}
+
+/// Whether the segment from `a` to `b` (or the point, when they are the
+/// same) passes through the inside of `r`.
+fn crosses(a: PointF, b: PointF, r: RectF) -> bool {
+    // The part of the segment, from 0 to 1, that is inside on both axes.
+    let (mut enter, mut leave) = (0.0f32, 1.0f32);
+    for (start, delta, min, max) in [
+        (a.x, b.x - a.x, r.left, r.right),
+        (a.y, b.y - a.y, r.top, r.bottom),
+    ] {
+        if delta == 0.0 {
+            if start <= min || start >= max {
+                return false;
+            }
+        } else {
+            let (t0, t1) = ((min - start) / delta, (max - start) / delta);
+            enter = enter.max(t0.min(t1));
+            leave = leave.min(t0.max(t1));
+        }
+    }
+    enter < leave
 }
 
 /// `p` moved so that the shape from `start` is constrained: an angle that
@@ -306,6 +365,46 @@ mod tests {
             (min, max),
             (PointF::new(-1.0, -1.0), PointF::new(12.0, 22.0))
         );
+    }
+
+    #[test]
+    fn touches_follows_the_stroke() {
+        let area = Rect::new(100, 100, 200, 200);
+        let shape = |tool, points: &[(f32, f32)]| {
+            let mut shape = Shape::new(tool, RED, 4.0, PointF::new(points[0].0, points[0].1));
+            for p in &points[1..] {
+                shape.extend(PointF::new(p.0, p.1), false);
+            }
+            shape
+        };
+        let touches = |tool, points: &[(f32, f32)]| shape(tool, points).touches(area);
+        for tool in Tool::ALL {
+            assert!(touches(tool, &[(120.0, 120.0), (150.0, 160.0)]), "{tool:?}");
+            assert!(
+                !touches(tool, &[(300.0, 300.0), (400.0, 350.0)]),
+                "{tool:?}"
+            );
+        }
+        for tool in [Tool::Line, Tool::Arrow, Tool::Pen] {
+            // Across the area, with both ends outside.
+            assert!(touches(tool, &[(50.0, 150.0), (250.0, 150.0)]), "{tool:?}");
+        }
+        // Past a corner: the bounds overlap the area, the line does not.
+        assert!(!touches(
+            Tool::Line,
+            &[(80.0, 130.0), (130.0, 80.0)].map(|(x, y)| (x - 20.0, y - 20.0))
+        ));
+        // Around the area: only the outline is drawn.
+        assert!(!touches(Tool::Rectangle, &[(50.0, 50.0), (250.0, 250.0)]));
+        // Half of the stroke width reaches in; one pixel more does not.
+        assert!(touches(Tool::Line, &[(120.0, 98.5), (180.0, 98.5)]));
+        assert!(!touches(Tool::Line, &[(120.0, 97.5), (180.0, 97.5)]));
+        // An arrow head reaches further than its shaft.
+        assert!(touches(Tool::Arrow, &[(120.0, 90.0), (180.0, 90.0)]));
+        assert!(!touches(Tool::Arrow, &[(120.0, 80.0), (180.0, 80.0)]));
+        // A dot.
+        assert!(touches(Tool::Pen, &[(150.0, 150.0)]));
+        assert!(!touches(Tool::Pen, &[(90.0, 150.0)]));
     }
 
     #[test]

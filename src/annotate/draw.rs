@@ -17,7 +17,7 @@ use super::{PointF, Shape, Tool};
 use crate::gfx;
 
 /// Half the width of an arrow head relative to its length.
-const HEAD_SPREAD: f32 = 0.55;
+pub const HEAD_SPREAD: f32 = 0.55;
 
 /// The length of an arrow head for a stroke width.
 pub fn arrow_head_length(width: f32) -> f32 {
