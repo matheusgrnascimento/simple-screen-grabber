@@ -231,7 +231,7 @@ pub fn toolbars(sel: Rect, monitor: Rect, scale: f32, flyout_open: bool) -> Tool
     };
     let mut actions_x = clamp(sel.right - actions_w, min_x, max_x - actions_w);
     let actions_rect = RectF::sized(actions_x, actions_y, actions_w, actions_h);
-    if overlaps(actions_rect, tools.rect) {
+    if actions_rect.overlaps(tools.rect) {
         actions_x = clamp(tools.rect.left - gap - actions_w, min_x, max_x - actions_w);
     }
     let actions = layout_bar(&ACTIONS, actions_x, actions_y, false, scale);
@@ -254,10 +254,6 @@ pub fn toolbars(sel: Rect, monitor: Rect, scale: f32, flyout_open: bool) -> Tool
         actions,
         flyout,
     }
-}
-
-fn overlaps(a: RectF, b: RectF) -> bool {
-    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 
 /// The color flyout beside the tools bar, top-aligned with the color
@@ -343,7 +339,7 @@ mod tests {
         let bars = toolbars(MONITOR, MONITOR, 1.0, false);
         assert!(bars.tools.rect.right <= 1920.0 - 8.0);
         assert!(bars.actions.rect.bottom <= 1080.0 - 8.0);
-        assert!(!overlaps(bars.tools.rect, bars.actions.rect));
+        assert!(!bars.tools.rect.overlaps(bars.actions.rect));
     }
 
     #[test]

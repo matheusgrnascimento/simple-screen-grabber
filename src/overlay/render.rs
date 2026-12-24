@@ -449,7 +449,7 @@ impl Painter {
         if !matches!(session.drag, Drag::Drawing) {
             self.handles(ctx, session, sel, palette);
         }
-        self.size_label(ctx, session, sel, palette)?;
+        self.size_label(ctx, session, sel, bars, palette)?;
         if let Some(bars) = bars {
             let layer = D2D1_LAYER_PARAMETERS1 {
                 contentBounds: gfx::rect_f(f32::MIN, f32::MIN, f32::MAX, f32::MAX),
@@ -551,6 +551,7 @@ impl Painter {
         ctx: &ID2D1DeviceContext,
         session: &Session,
         sel: Rect,
+        bars: Option<&Toolbars>,
         palette: &Palette,
     ) -> Result<()> {
         let monitor = session.capture.monitor_at(Point::new(sel.left, sel.top));
@@ -558,7 +559,15 @@ impl Painter {
         let (layout, m) = self.label_layout(sel.width(), sel.height(), scale)?;
         let width = (m.width + 2.0 * metrics::LABEL_PADDING * scale).ceil();
         let height = (metrics::LABEL_HEIGHT * scale).round();
-        let r = layout::size_label(sel, monitor.rect, width, height, metrics::GAP * scale);
+        let bars = bars.map(|bars| [bars.tools.rect, bars.actions.rect]);
+        let r = layout::size_label(
+            sel,
+            monitor.rect,
+            width,
+            height,
+            metrics::GAP * scale,
+            bars.as_ref().map_or(&[], |bars| bars),
+        );
         self.surface(
             ctx,
             r,

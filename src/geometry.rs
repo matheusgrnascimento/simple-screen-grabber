@@ -156,6 +156,14 @@ impl RectF {
         RectF::new(self.left - d, self.top - d, self.right + d, self.bottom + d)
     }
 
+    /// Whether the two rectangles share any area.
+    pub fn overlaps(&self, other: RectF) -> bool {
+        self.left < other.right
+            && other.left < self.right
+            && self.top < other.bottom
+            && other.top < self.bottom
+    }
+
     /// The rectangle with its edges rounded to whole pixels.
     pub fn snapped(&self) -> RectF {
         RectF::new(
